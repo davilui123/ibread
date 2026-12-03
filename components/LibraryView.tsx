@@ -2,15 +2,17 @@
 
 import { useMemo, useState } from 'react';
 import { supabase } from '@/lib/supabaseClient';
+import { downloadBookOffline, removeOfflineBook } from '@/lib/offline';
 import {
   deleteBookWithAssets,
   getBookProgressPercent,
+  normalizeSearchText,
   type Book,
   type BookStatus,
 } from '@/lib/types';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  Search, Plus, BookMarked, MoreHorizontal, Trash2, Check, Tag, X, FolderOpen
+  Search, Plus, BookMarked, MoreHorizontal, Trash2, Check, Tag, X, FolderOpen, Share2, DownloadCloud, Loader2
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -18,6 +20,9 @@ interface LibraryViewProps {
   books: Book[];
   onBooksChange: (updater: (prev: Book[]) => Book[]) => void;
   onOpenUpload: () => void;
+  onShareBook: (book: Book) => void;
+  offlineBookIds?: string[];
+  onOfflineIdsChange?: (ids: string[]) => void;
 }
 
 const STATUS_TABS: { id: 'all' | BookStatus; label: string }[] = [
@@ -31,13 +36,18 @@ export default function LibraryView({
   books,
   onBooksChange,
   onOpenUpload,
+  onShareBook,
+  offlineBookIds = [],
+  onOfflineIdsChange,
 }: LibraryViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | BookStatus>('all');
   const [collectionFilter, setCollectionFilter] = useState<string>('all');
   const [menuBook, setMenuBook] = useState<Book | null>(null);
   const [editingCollection, setEditingCollection] = useState('');
+  const [editingOrder, setEditingOrder] = useState('');
   const [savingBook, setSavingBook] = useState(false);
+  const [downloadingOfflineId, setDownloadingOfflineId] = useState<string | null>(null);
 
   const collections = useMemo(() => {
     const set = new Set<string>();
@@ -48,26 +58,36 @@ export default function LibraryView({
   }, [books]);
 
   const filteredBooks = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return books.filter((book) => {
+    const q = normalizeSearchText(searchQuery);
+    const list = books.filter((book) => {
       const effectiveStatus: BookStatus = book.status || 'lendo';
       if (statusFilter !== 'all' && effectiveStatus !== statusFilter) return false;
       if (collectionFilter !== 'all' && (book.category?.trim() || '') !== collectionFilter) {
         return false;
       }
       if (q) {
-        const matchTitle = book.title?.toLowerCase().includes(q);
-        const matchAuthor = book.author?.toLowerCase().includes(q);
-        const matchCollection = book.category?.toLowerCase().includes(q);
+        const matchTitle = normalizeSearchText(book.title).includes(q);
+        const matchAuthor = normalizeSearchText(book.author).includes(q);
+        const matchCollection = normalizeSearchText(book.category).includes(q);
         if (!matchTitle && !matchAuthor && !matchCollection) return false;
       }
       return true;
+    });
+
+    // Em coleções (ou quando há livros numerados), ordena pela sequência (#1, #2, #3...)
+    return [...list].sort((a, b) => {
+      const orderA = a.series_order ?? Number.MAX_SAFE_INTEGER;
+      const orderB = b.series_order ?? Number.MAX_SAFE_INTEGER;
+      if (collectionFilter !== 'all' || a.series_order != null || b.series_order != null) {
+        if (orderA !== orderB) return orderA - orderB;
+      }
+      return new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime();
     });
   }, [books, searchQuery, statusFilter, collectionFilter]);
 
   const handleUpdateBook = async (
     bookId: string,
-    updates: Partial<Pick<Book, 'status' | 'category'>>
+    updates: Partial<Pick<Book, 'status' | 'category' | 'series_order'>>
   ) => {
     setSavingBook(true);
     try {
@@ -90,11 +110,33 @@ export default function LibraryView({
     if (!confirm(`Excluir "${book.title}" permanentemente?`)) return;
     try {
       await deleteBookWithAssets(supabase, book);
+      await removeOfflineBook(book.id).catch(() => {});
+      onOfflineIdsChange?.(offlineBookIds.filter((id) => id !== book.id));
       onBooksChange((prev) => prev.filter((b) => b.id !== book.id));
       setMenuBook(null);
     } catch (err) {
       console.error('Erro ao excluir livro:', err);
       alert('Erro ao excluir o livro!');
+    }
+  };
+
+  const handleToggleOffline = async (book: Book) => {
+    const isDownloaded = offlineBookIds.includes(book.id);
+    if (isDownloaded) {
+      await removeOfflineBook(book.id);
+      onOfflineIdsChange?.(offlineBookIds.filter((id) => id !== book.id));
+      return;
+    }
+
+    setDownloadingOfflineId(book.id);
+    try {
+      await downloadBookOffline(supabase, book);
+      onOfflineIdsChange?.(Array.from(new Set([...offlineBookIds, book.id])));
+    } catch (err) {
+      console.error('Erro ao baixar livro offline:', err);
+      alert('Não foi possível baixar este livro para uso offline.');
+    } finally {
+      setDownloadingOfflineId(null);
     }
   };
 
@@ -223,9 +265,25 @@ export default function LibraryView({
                         <BookMarked size={28} className="text-stone-300" />
                       )}
 
-                      <span className="absolute top-2 left-2 text-[8px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-black/65 text-white backdrop-blur-sm">
-                        {isPdf ? 'PDF' : 'ePUB'}
-                      </span>
+                      <div className="absolute top-2 left-2 flex items-center gap-1">
+                        <span className="text-[8px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-black/65 text-white backdrop-blur-sm">
+                          {isPdf ? 'PDF' : 'ePUB'}
+                        </span>
+                        {book.series_order != null && (
+                          <span className="text-[9px] font-black px-2 py-0.5 rounded-full bg-white/95 text-[#1A1A1A] shadow-sm">
+                            #{book.series_order}
+                          </span>
+                        )}
+                      </div>
+
+                      {offlineBookIds.includes(book.id) && (
+                        <span
+                          className="absolute bottom-2.5 right-2 text-[8px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-600/90 text-white backdrop-blur-sm"
+                          title="Disponível offline"
+                        >
+                          Offline
+                        </span>
+                      )}
 
                       <div className="absolute bottom-0 left-0 right-0 h-1 bg-black/10">
                         <div className="h-full bg-white" style={{ width: `${pct}%` }} />
@@ -253,6 +311,7 @@ export default function LibraryView({
                       e.preventDefault();
                       e.stopPropagation();
                       setEditingCollection(book.category || '');
+                      setEditingOrder(book.series_order != null ? String(book.series_order) : '');
                       setMenuBook(book);
                     }}
                     className="absolute top-2 right-2 w-7 h-7 rounded-full bg-white/90 backdrop-blur-sm text-stone-600 shadow-md flex items-center justify-center hover:bg-white transition-colors"
@@ -330,10 +389,10 @@ export default function LibraryView({
                 </div>
               </div>
 
-              {/* Coleção */}
-              <div className="mb-6">
+              {/* Coleção + Ordem */}
+              <div className="mb-5">
                 <p className="text-[10px] font-bold uppercase tracking-widest text-stone-400 mb-2">
-                  Coleção
+                  Coleção & Ordem na Série
                 </p>
                 <div className="flex gap-2">
                   <input
@@ -343,13 +402,25 @@ export default function LibraryView({
                     placeholder="Ex: Ficção, Clássicos..."
                     className="flex-1 bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs font-semibold outline-none focus:border-[#1A1A1A]"
                   />
+                  <input
+                    type="number"
+                    min={1}
+                    value={editingOrder}
+                    onChange={(e) => setEditingOrder(e.target.value)}
+                    placeholder="#1"
+                    className="w-16 bg-stone-50 border border-stone-200 rounded-xl px-2 py-2 text-xs font-bold text-center outline-none focus:border-[#1A1A1A]"
+                    aria-label="Número na coleção"
+                  />
                   <button
                     disabled={savingBook}
-                    onClick={() =>
+                    onClick={() => {
+                      const parsed = editingOrder.trim() ? Number(editingOrder) : null;
                       handleUpdateBook(menuBook.id, {
                         category: editingCollection.trim() || null,
-                      })
-                    }
+                        series_order:
+                          parsed && Number.isFinite(parsed) ? Math.round(parsed) : null,
+                      });
+                    }}
                     className="px-4 py-2 rounded-xl bg-[#1A1A1A] text-white text-xs font-bold disabled:opacity-40"
                   >
                     Salvar
@@ -357,13 +428,54 @@ export default function LibraryView({
                 </div>
               </div>
 
-              <button
-                onClick={() => handleDelete(menuBook)}
-                className="w-full py-3 rounded-xl bg-red-50 text-red-600 hover:bg-red-100 text-xs font-bold flex items-center justify-center gap-2 transition-colors"
-              >
-                <Trash2 size={14} />
-                Excluir Livro Permanentemente
-              </button>
+              <div className="space-y-2">
+                <button
+                  disabled={downloadingOfflineId === menuBook.id}
+                  onClick={() => handleToggleOffline(menuBook)}
+                  className={`w-full py-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-colors ${
+                    offlineBookIds.includes(menuBook.id)
+                      ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                      : 'bg-stone-100 hover:bg-stone-200 text-[#1A1A1A]'
+                  }`}
+                >
+                  {downloadingOfflineId === menuBook.id ? (
+                    <>
+                      <Loader2 size={14} className="animate-spin" />
+                      Baixando para o dispositivo...
+                    </>
+                  ) : offlineBookIds.includes(menuBook.id) ? (
+                    <>
+                      <Check size={14} />
+                      Disponível Offline (Toque para remover)
+                    </>
+                  ) : (
+                    <>
+                      <DownloadCloud size={14} />
+                      Baixar para ler Offline
+                    </>
+                  )}
+                </button>
+
+                <button
+                  onClick={() => {
+                    const target = menuBook;
+                    setMenuBook(null);
+                    onShareBook(target);
+                  }}
+                  className="w-full py-3 rounded-xl bg-stone-100 hover:bg-stone-200 text-[#1A1A1A] text-xs font-bold flex items-center justify-center gap-2 transition-colors"
+                >
+                  <Share2 size={14} />
+                  Criar Post Social (IBRead)
+                </button>
+
+                <button
+                  onClick={() => handleDelete(menuBook)}
+                  className="w-full py-3 rounded-xl bg-red-50 text-red-600 hover:bg-red-100 text-xs font-bold flex items-center justify-center gap-2 transition-colors"
+                >
+                  <Trash2 size={14} />
+                  Excluir Livro Permanentemente
+                </button>
+              </div>
             </motion.div>
           </>
         )}

@@ -3,9 +3,9 @@
 import { useState } from 'react';
 import type { User as SupabaseUser } from '@supabase/supabase-js';
 import { supabase } from '@/lib/supabaseClient';
-import { searchBookByTitle } from '@/lib/googleBooks';
+import { searchBookMetadata } from '@/lib/googleBooks';
 import type { BookStatus } from '@/lib/types';
-import { Upload, Search, Loader2, CheckCircle2, FileText, User, X, Tag } from 'lucide-react';
+import { Upload, Search, Loader2, CheckCircle2, FileText, User, X, Tag, Hash } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
 interface BookUploadProps {
@@ -25,6 +25,7 @@ export default function BookUpload({
 }: BookUploadProps) {
   const [loading, setLoading] = useState(false);
   const [isSearching, setIsSearching] = useState(false);
+  const [searchFeedback, setSearchFeedback] = useState<string>('');
   const [success, setSuccess] = useState(false);
 
   const [file, setFile] = useState<File | null>(null);
@@ -37,6 +38,7 @@ export default function BookUpload({
     description: '',
     pages: 0,
     category: '',
+    seriesOrder: '',
     status: 'lendo' as BookStatus,
   });
 
@@ -66,27 +68,41 @@ export default function BookUpload({
     return null;
   };
 
-  const handleTitleBlur = async () => {
-    if (isSearching || !formData.title || formData.title.length < 3) return;
+  const runMetadataSearch = async (force = false) => {
+    const cleanTitle = formData.title.trim();
+    const cleanAuthor = formData.author.trim();
+    if (isSearching || (cleanTitle.length < 2 && cleanAuthor.length < 2)) return;
+    if (!force && previewCover && cleanTitle && cleanAuthor) return;
+
     setIsSearching(true);
+    setSearchFeedback('');
     try {
-      const data = await searchBookByTitle(formData.title);
+      const data = await searchBookMetadata({ title: cleanTitle, author: cleanAuthor });
       if (data) {
         setFormData((prev) => ({
           ...prev,
-          title: data.title || prev.title,
-          author: data.author || prev.author,
-          description: data.description ? data.description.substring(0, 150) + '...' : prev.description,
+          title: prev.title.trim() ? prev.title : data.title,
+          author:
+            force || !prev.author.trim() || prev.author === 'Autor desconhecido'
+              ? data.author
+              : prev.author,
+          description: data.description
+            ? data.description.substring(0, 150) + '...'
+            : prev.description,
           pages: data.pageCount || prev.pages,
         }));
         if (!coverFile && data.coverUrl) {
           setPreviewCover(data.coverUrl);
         }
+        setSearchFeedback('Dados preenchidos automaticamente.');
+      } else if (force) {
+        setSearchFeedback('Não encontrado. Você pode preencher manualmente.');
       }
     } catch (err) {
       console.error('Erro na busca:', err);
+      if (force) setSearchFeedback('Erro ao buscar metadados.');
     } finally {
-      setTimeout(() => setIsSearching(false), 600);
+      setIsSearching(false);
     }
   };
 
@@ -137,6 +153,7 @@ export default function BookUpload({
       }
 
       // 3. Salvar no Banco
+      const parsedOrder = formData.seriesOrder.trim() ? Number(formData.seriesOrder) : null;
       const payload = {
         user_id: currentUser.id,
         title: formData.title.trim(),
@@ -146,6 +163,7 @@ export default function BookUpload({
         pdf_url: filePath,
         cover_url: finalCoverUrl,
         category: formData.category.trim() || null,
+        series_order: parsedOrder && Number.isFinite(parsedOrder) ? Math.round(parsedOrder) : null,
         status: formData.status,
       };
 
@@ -159,6 +177,7 @@ export default function BookUpload({
         description: '',
         pages: 0,
         category: '',
+        seriesOrder: '',
         status: 'lendo',
       });
       setPreviewCover('');
@@ -240,7 +259,7 @@ export default function BookUpload({
               className="w-full bg-transparent outline-none font-bold text-sm placeholder:text-stone-300"
               value={formData.title}
               onChange={(e) => setFormData({ ...formData, title: e.target.value })}
-              onBlur={handleTitleBlur}
+              onBlur={() => runMetadataSearch(false)}
               placeholder="Ex: Dom Casmurro"
             />
           </div>
@@ -256,9 +275,28 @@ export default function BookUpload({
                 className="w-full bg-transparent outline-none font-bold text-sm placeholder:text-stone-300"
                 value={formData.author}
                 onChange={(e) => setFormData({ ...formData, author: e.target.value })}
+                onBlur={() => runMetadataSearch(false)}
                 placeholder="Autor..."
               />
             </div>
+          </div>
+
+          {/* BOTÃO DE BUSCA EXPLÍCITA DE CAPA E METADADOS */}
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              disabled={isSearching || (formData.title.trim().length < 2 && formData.author.trim().length < 2)}
+              onClick={() => runMetadataSearch(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-stone-100 hover:bg-stone-200 text-[10px] font-bold uppercase tracking-wider text-[#1A1A1A] disabled:opacity-40 transition-colors"
+            >
+              {isSearching ? <Loader2 size={12} className="animate-spin" /> : <Search size={12} />}
+              Buscar capa e dados
+            </button>
+            {searchFeedback && (
+              <span className="text-[10px] font-medium text-stone-400 truncate">
+                {searchFeedback}
+              </span>
+            )}
           </div>
 
           {/* STATUS */}
@@ -287,19 +325,39 @@ export default function BookUpload({
             </div>
           </div>
 
-          {/* COLEÇÃO */}
+          {/* COLEÇÃO + ORDEM */}
           <div className="border-b border-stone-100 py-1.5">
-            <label className="text-[9px] font-bold uppercase tracking-[0.2em] text-stone-400 block mb-1">
-              Coleção (opcional)
-            </label>
-            <div className="flex items-center gap-2">
-              <Tag size={14} className="text-stone-300" />
-              <input
-                className="w-full bg-transparent outline-none font-semibold text-sm placeholder:text-stone-300"
-                value={formData.category}
-                onChange={(e) => setFormData({ ...formData, category: e.target.value })}
-                placeholder="Ex: Ficção, Estudos..."
-              />
+            <div className="grid grid-cols-[1fr_92px] gap-3 items-end">
+              <div>
+                <label className="text-[9px] font-bold uppercase tracking-[0.2em] text-stone-400 block mb-1">
+                  Coleção (opcional)
+                </label>
+                <div className="flex items-center gap-2">
+                  <Tag size={14} className="text-stone-300" />
+                  <input
+                    className="w-full bg-transparent outline-none font-semibold text-sm placeholder:text-stone-300"
+                    value={formData.category}
+                    onChange={(e) => setFormData({ ...formData, category: e.target.value })}
+                    placeholder="Ex: Ficção, Saga..."
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="text-[9px] font-bold uppercase tracking-[0.2em] text-stone-400 block mb-1">
+                  Ordem (#)
+                </label>
+                <div className="flex items-center gap-1">
+                  <Hash size={13} className="text-stone-300" />
+                  <input
+                    type="number"
+                    min={1}
+                    className="w-full bg-transparent outline-none font-bold text-sm placeholder:text-stone-300"
+                    value={formData.seriesOrder}
+                    onChange={(e) => setFormData({ ...formData, seriesOrder: e.target.value })}
+                    placeholder="1, 2..."
+                  />
+                </div>
+              </div>
             </div>
             <div className="flex flex-wrap gap-1.5 mt-2">
               {collectionSuggestions.slice(0, 5).map((col) => (

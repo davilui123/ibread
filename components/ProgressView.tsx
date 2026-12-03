@@ -14,7 +14,7 @@ import {
 } from '@/lib/gamification';
 import { motion } from 'framer-motion';
 import {
-  Flame, Target, BookMarked, BookOpen, CheckCircle2, Lock, LogOut, User, Check
+  Flame, Target, BookMarked, BookOpen, CheckCircle2, Lock, LogOut, User, Check, Share2
 } from 'lucide-react';
 
 interface ProgressViewProps {
@@ -23,6 +23,7 @@ interface ProgressViewProps {
   stats: UserStats | null;
   unlockedBadgeIds: string[];
   onStatsUpdated: (stats: UserStats) => void;
+  onOpenShare?: () => void;
 }
 
 const GOAL_PRESETS = [25, 50, 100, 200];
@@ -33,6 +34,7 @@ export default function ProgressView({
   stats,
   unlockedBadgeIds,
   onStatsUpdated,
+  onOpenShare,
 }: ProgressViewProps) {
   const [goalInput, setGoalInput] = useState<string>(String(stats?.weekly_goal ?? 50));
   const [savingGoal, setSavingGoal] = useState(false);
@@ -96,13 +98,24 @@ export default function ProgressView({
             </h1>
           </div>
 
-          <button
-            onClick={handleLogout}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white border border-stone-200/70 text-[11px] font-bold text-red-500 hover:bg-red-50 transition-colors shadow-sm"
-          >
-            <LogOut size={13} />
-            Sair
-          </button>
+          <div className="flex items-center gap-2">
+            {onOpenShare && books.length > 0 && (
+              <button
+                onClick={onOpenShare}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#1A1A1A] text-white text-[11px] font-bold hover:opacity-90 transition-opacity shadow-sm"
+              >
+                <Share2 size={13} />
+                Post Social
+              </button>
+            )}
+            <button
+              onClick={handleLogout}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white border border-stone-200/70 text-[11px] font-bold text-red-500 hover:bg-red-50 transition-colors shadow-sm"
+            >
+              <LogOut size={13} />
+              Sair
+            </button>
+          </div>
         </header>
 
         {/* ── CARD PERFIL + NÍVEL + XP ── */}

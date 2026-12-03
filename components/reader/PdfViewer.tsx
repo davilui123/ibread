@@ -4,11 +4,15 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import type { TocItem } from '@/components/reader/ReaderDrawers';
 
 export type ReaderTheme = 'default' | 'sepia' | 'kindle' | 'comfort';
+export type ReaderFontFamily = 'serif' | 'sans' | 'mono';
 
 interface PdfViewerProps {
   url: string;
   pageNumber: number;
   theme: ReaderTheme;
+  reflowMode?: boolean;
+  fontSize?: number;
+  fontFamily?: ReaderFontFamily;
   onDocumentReady: (totalPages: number, outline: TocItem[]) => void;
   onError: (message: string) => void;
   onSelectText: (text: string) => void;
@@ -22,10 +26,26 @@ const THEME_FILTER: Record<ReaderTheme, string> = {
   comfort: 'invert(0.91) hue-rotate(180deg) contrast(0.95)',
 };
 
+const REFLOW_THEME: Record<ReaderTheme, { bg: string; color: string }> = {
+  default: { bg: '#FFFFFF', color: '#1A1A1A' },
+  sepia: { bg: '#F4ECD8', color: '#3D2B1F' },
+  kindle: { bg: '#E4E4E0', color: '#0A0A0A' },
+  comfort: { bg: '#141414', color: '#D4D4D4' },
+};
+
+const FONT_CSS: Record<ReaderFontFamily, string> = {
+  serif: 'Georgia, Cambria, "Times New Roman", serif',
+  sans: 'var(--font-geist-sans), system-ui, sans-serif',
+  mono: 'var(--font-geist-mono), monospace',
+};
+
 export default function PdfViewer({
   url,
   pageNumber,
   theme,
+  reflowMode = false,
+  fontSize = 18,
+  fontFamily = 'serif',
   onDocumentReady,
   onError,
   onSelectText,
@@ -45,6 +65,7 @@ export default function PdfViewer({
 
   const [containerWidth, setContainerWidth] = useState(0);
   const [docLoaded, setDocLoaded] = useState(false);
+  const [reflowParagraphs, setReflowParagraphs] = useState<string[]>([]);
 
   // Mede largura do container para responsividade
   useEffect(() => {
@@ -81,7 +102,6 @@ export default function PdfViewer({
 
         pdfDocRef.current = pdfDoc;
 
-        // Extrai sumário (outline) resolvendo páginas
         const rawOutline = await pdfDoc.getOutline();
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const mapOutline = async (items: any[], prefix = 'pdf'): Promise<TocItem[]> => {
@@ -136,18 +156,50 @@ export default function PdfViewer({
     };
   }, [url, onDocumentReady, onError]);
 
-  // Renderiza página atual + TextLayer
+  // Renderiza página atual (Canvas ou Texto Adaptável sem zoom)
   const renderPage = useCallback(async () => {
     const pdfDoc = pdfDocRef.current;
     const pdfjsLib = pdfjsRef.current;
-    const canvas = canvasRef.current;
-    const textLayerDiv = textLayerRef.current;
     const wrapper = containerRef.current;
 
-    if (!pdfDoc || !pdfjsLib || !canvas || !textLayerDiv || !wrapper || !docLoaded) return;
-    if (containerWidth <= 0) return;
+    if (!pdfDoc || !pdfjsLib || !wrapper || !docLoaded) return;
 
     const clampedPage = Math.max(1, Math.min(pageNumber || 1, pdfDoc.numPages));
+
+    if (reflowMode) {
+      try {
+        const page = await pdfDoc.getPage(clampedPage);
+        const textContent = await page.getTextContent();
+        const paragraphs: string[] = [];
+        let buffer = '';
+
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        for (const item of textContent.items as any[]) {
+          const str = item.str || '';
+          if (!str && item.hasEOL) {
+            if (buffer.trim()) {
+              paragraphs.push(buffer.trim());
+              buffer = '';
+            }
+            continue;
+          }
+          buffer += (buffer && !buffer.endsWith(' ') && !str.startsWith(' ') ? ' ' : '') + str;
+          if (item.hasEOL && /[.!?:;»”]$/.test(buffer.trim())) {
+            paragraphs.push(buffer.trim());
+            buffer = '';
+          }
+        }
+        if (buffer.trim()) paragraphs.push(buffer.trim());
+        setReflowParagraphs(paragraphs.length > 0 ? paragraphs : ['(Página sem texto selecionável)']);
+      } catch (err) {
+        console.error('Erro ao extrair texto do PDF:', err);
+      }
+      return;
+    }
+
+    const canvas = canvasRef.current;
+    const textLayerDiv = textLayerRef.current;
+    if (!canvas || !textLayerDiv || containerWidth <= 0) return;
 
     try {
       renderTaskRef.current?.cancel?.();
@@ -156,7 +208,6 @@ export default function PdfViewer({
       const page = await pdfDoc.getPage(clampedPage);
       const baseViewport = page.getViewport({ scale: 1 });
 
-      // Ajusta escala para caber confortavelmente na largura e altura disponíveis
       const maxW = Math.min(containerWidth - 24, 820);
       const maxH = Math.max(wrapper.clientHeight - 24, 300);
       const scaleW = maxW / baseViewport.width;
@@ -183,7 +234,6 @@ export default function PdfViewer({
       renderTaskRef.current = renderTask;
       await renderTask.promise;
 
-      // Renderiza TextLayer para seleção de texto
       textLayerDiv.innerHTML = '';
       textLayerDiv.style.width = `${Math.floor(viewport.width)}px`;
       textLayerDiv.style.height = `${Math.floor(viewport.height)}px`;
@@ -199,7 +249,7 @@ export default function PdfViewer({
       if (err instanceof Error && err.name === 'RenderingCancelledException') return;
       console.error('Erro ao renderizar página PDF:', err);
     }
-  }, [pageNumber, containerWidth, docLoaded]);
+  }, [pageNumber, containerWidth, docLoaded, reflowMode]);
 
   useEffect(() => {
     renderPage();
@@ -212,27 +262,52 @@ export default function PdfViewer({
     }
   };
 
+  const reflowStyle = REFLOW_THEME[theme];
+
   return (
     <div
       ref={containerRef}
       onClick={(e) => {
         const selected = window.getSelection()?.toString().trim() || '';
         if (selected.length > 2) return;
-        if (e.target === containerRef.current || textLayerRef.current?.contains(e.target as Node)) {
+        if (
+          e.target === containerRef.current ||
+          textLayerRef.current?.contains(e.target as Node) ||
+          reflowMode
+        ) {
           onCenterTap();
         }
       }}
       onMouseUp={handleMouseOrTouchUp}
       onTouchEnd={handleMouseOrTouchUp}
-      className="h-full w-full flex items-center justify-center overflow-auto px-3 py-2"
+      className="h-full w-full flex items-center justify-center overflow-auto px-4 py-3"
     >
-      <div
-        className="relative shadow-[0_12px_40px_rgba(0,0,0,0.12)] rounded-sm overflow-hidden bg-white"
-        style={{ filter: THEME_FILTER[theme] }}
-      >
-        <canvas ref={canvasRef} className="block" />
-        <div ref={textLayerRef} className="pdf-text-layer" />
-      </div>
+      {reflowMode ? (
+        <div
+          className="w-full max-w-2xl h-full overflow-y-auto px-6 py-8 rounded-2xl select-text"
+          style={{
+            background: reflowStyle.bg,
+            color: reflowStyle.color,
+            fontSize: `${fontSize}px`,
+            fontFamily: FONT_CSS[fontFamily],
+            lineHeight: 1.75,
+          }}
+        >
+          <div className="space-y-5">
+            {reflowParagraphs.map((p, i) => (
+              <p key={i}>{p}</p>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <div
+          className="relative shadow-[0_12px_40px_rgba(0,0,0,0.12)] rounded-sm overflow-hidden bg-white"
+          style={{ filter: THEME_FILTER[theme] }}
+        >
+          <canvas ref={canvasRef} className="block" />
+          <div ref={textLayerRef} className="pdf-text-layer" />
+        </div>
+      )}
     </div>
   );
 }

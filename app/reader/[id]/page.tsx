@@ -7,9 +7,15 @@ import {
   XP_PER_PAGE,
   awardReadingXp,
   ensureUserStats,
+  getLocalDateString,
   recordDailyStreak,
   syncUnlockedBadges,
 } from '@/lib/gamification';
+import {
+  enqueueOfflineAction,
+  flushOfflineQueue,
+  getOfflineBook,
+} from '@/lib/offline';
 import {
   HIGHLIGHT_STYLES,
   type Book,
@@ -18,9 +24,12 @@ import {
   type HighlightColor,
 } from '@/lib/types';
 import ReaderDrawers, { type TocItem } from '@/components/reader/ReaderDrawers';
-import PdfViewer, { type ReaderTheme } from '@/components/reader/PdfViewer';
+import PdfViewer, {
+  type ReaderFontFamily,
+  type ReaderTheme,
+} from '@/components/reader/PdfViewer';
 import {
-  ArrowLeft, Bookmark, List, Loader2, StickyNote, X, Check
+  ArrowLeft, Bookmark, List, Loader2, StickyNote, X, Check, Minus, Plus
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
@@ -90,6 +99,12 @@ const THEMES: Record<ReaderTheme, ThemeConfig> = {
 
 const THEME_ORDER: ReaderTheme[] = ['default', 'sepia', 'kindle', 'comfort'];
 
+const FONT_STACKS: Record<ReaderFontFamily, string> = {
+  serif: 'Georgia, Cambria, "Times New Roman", serif',
+  sans: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+  mono: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+};
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function mapEpubToc(items: any[], prefix = 'epub'): TocItem[] {
   if (!Array.isArray(items)) return [];
@@ -126,6 +141,18 @@ function ReaderContent() {
   const [loadingReader, setLoading] = useState(true);
   const [readerError, setReaderError] = useState<string | null>(null);
   const [theme, setTheme] = useState<ReaderTheme>('default');
+  const [fontSize, setFontSize] = useState<number>(() => {
+    if (typeof window === 'undefined') return 18;
+    const saved = Number(localStorage.getItem('ibread_font_size'));
+    return Number.isFinite(saved) && saved >= 14 && saved <= 28 ? saved : 18;
+  });
+  const [fontFamily, setFontFamily] = useState<ReaderFontFamily>(() => {
+    if (typeof window === 'undefined') return 'serif';
+    const saved = localStorage.getItem('ibread_font_family');
+    return saved === 'sans' || saved === 'mono' || saved === 'serif' ? saved : 'serif';
+  });
+  const [pdfReflowMode, setPdfReflowMode] = useState(false);
+  const [isTypographyOpen, setTypographyOpen] = useState(false);
   const [uiVisible, setUiVisible] = useState(true);
 
   // Leitor
@@ -159,15 +186,21 @@ function ReaderContent() {
   const renditionRef = useRef<any>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const bookInstanceRef = useRef<any>(null);
-  const applyThemeRef = useRef<((th: ReaderTheme) => void) | null>(null);
+  const applyThemeRef = useRef<
+    ((th: ReaderTheme, size?: number, family?: ReaderFontFamily) => void) | null
+  >(null);
   const themeRef = useRef<ReaderTheme>(theme);
+  const fontSizeRef = useRef<number>(fontSize);
+  const fontFamilyRef = useRef<ReaderFontFamily>(fontFamily);
+  const offlineBufferRef = useRef<ArrayBuffer | null>(null);
+  const pdfBlobUrlRef = useRef<string | null>(null);
   const currentCfiRef = useRef<string | null>(null);
   const currentPageRef = useRef<number>(1);
   const totalPagesRef = useRef<number>(0);
   const flatTocRef = useRef<TocItem[]>([]);
   const startTimeRef = useRef<number>(Date.now());
+  const lastTurnAtRef = useRef<number>(Date.now());
   const hasStreakRef = useRef(false);
-  const streakTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const wakeLockRef = useRef<any>(null);
   const pendingXpRef = useRef(0);
@@ -177,6 +210,16 @@ function ReaderContent() {
   useEffect(() => {
     themeRef.current = theme;
   }, [theme]);
+
+  useEffect(() => {
+    fontSizeRef.current = fontSize;
+    if (typeof window !== 'undefined') localStorage.setItem('ibread_font_size', String(fontSize));
+  }, [fontSize]);
+
+  useEffect(() => {
+    fontFamilyRef.current = fontFamily;
+    if (typeof window !== 'undefined') localStorage.setItem('ibread_font_family', fontFamily);
+  }, [fontFamily]);
 
   useEffect(() => {
     currentPageRef.current = currentPage;
@@ -207,6 +250,45 @@ function ReaderContent() {
       const uid = session.user.id;
       setUserId(uid);
 
+      const offlineRecord = await getOfflineBook(id);
+      if (offlineRecord?.fileBuffer) {
+        offlineBufferRef.current = offlineRecord.fileBuffer;
+      }
+
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        if (!offlineRecord) {
+          if (active) {
+            setReaderError('Você está sem internet e este livro não foi baixado para leitura offline.');
+            setLoading(false);
+          }
+          return;
+        }
+
+        const offlineBook = offlineRecord.book;
+        if (!active) return;
+        setBook(offlineBook);
+
+        const bytes = new Uint8Array(offlineRecord.fileBuffer.slice(0, 4));
+        const isPdfBytes =
+          bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46;
+        const detectedFormat: 'epub' | 'pdf' = isPdfBytes ? 'pdf' : 'epub';
+        setFileFormat(detectedFormat);
+
+        if (detectedFormat === 'pdf') {
+          const blobUrl = URL.createObjectURL(
+            new Blob([offlineRecord.fileBuffer], { type: 'application/pdf' })
+          );
+          pdfBlobUrlRef.current = blobUrl;
+          setPdfPublicUrl(blobUrl);
+          const startPage = queryPage ? Number(queryPage) : offlineBook.current_page || 1;
+          setCurrentPage(Math.max(1, startPage));
+          if (offlineBook.total_pages) setTotalPages(offlineBook.total_pages);
+        }
+        return;
+      }
+
+      await flushOfflineQueue(supabase, uid);
+
       const [bookRes, bmRes, hlRes] = await Promise.all([
         supabase.from('books').select('*').eq('id', id).single(),
         supabase
@@ -225,6 +307,21 @@ function ReaderContent() {
 
       if (!active) return;
       if (bookRes.error || !bookRes.data) {
+        if (offlineRecord) {
+          setBook(offlineRecord.book);
+          const bytes = new Uint8Array(offlineRecord.fileBuffer.slice(0, 4));
+          const isPdfBytes =
+            bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46;
+          setFileFormat(isPdfBytes ? 'pdf' : 'epub');
+          if (isPdfBytes) {
+            const blobUrl = URL.createObjectURL(
+              new Blob([offlineRecord.fileBuffer], { type: 'application/pdf' })
+            );
+            pdfBlobUrlRef.current = blobUrl;
+            setPdfPublicUrl(blobUrl);
+          }
+          return;
+        }
         router.replace('/');
         return;
       }
@@ -238,7 +335,14 @@ function ReaderContent() {
 
       const lowerUrl = (loadedBook.pdf_url || '').toLowerCase();
       let detectedFormat: 'epub' | 'pdf' = lowerUrl.endsWith('.pdf') ? 'pdf' : 'epub';
-      if (publicUrl) {
+      if (offlineRecord?.fileBuffer) {
+        const bytes = new Uint8Array(offlineRecord.fileBuffer.slice(0, 4));
+        if (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) {
+          detectedFormat = 'pdf';
+        } else if (bytes[0] === 0x50 && bytes[1] === 0x4b) {
+          detectedFormat = 'epub';
+        }
+      } else if (publicUrl) {
         try {
           const headRes = await fetch(publicUrl, { headers: { Range: 'bytes=0-3' } });
           if (headRes.ok || headRes.status === 206) {
@@ -258,7 +362,15 @@ function ReaderContent() {
       setFileFormat(detectedFormat);
 
       if (detectedFormat === 'pdf' && loadedBook.pdf_url) {
-        setPdfPublicUrl(publicUrl);
+        if (offlineRecord?.fileBuffer) {
+          const blobUrl = URL.createObjectURL(
+            new Blob([offlineRecord.fileBuffer], { type: 'application/pdf' })
+          );
+          pdfBlobUrlRef.current = blobUrl;
+          setPdfPublicUrl(blobUrl);
+        } else {
+          setPdfPublicUrl(publicUrl);
+        }
         const startPage = queryPage ? Number(queryPage) : loadedBook.current_page || 1;
         setCurrentPage(Math.max(1, startPage));
         if (loadedBook.total_pages) setTotalPages(loadedBook.total_pages);
@@ -271,8 +383,22 @@ function ReaderContent() {
     loadData();
     return () => {
       active = false;
+      if (pdfBlobUrlRef.current) {
+        URL.revokeObjectURL(pdfBlobUrlRef.current);
+        pdfBlobUrlRef.current = null;
+      }
     };
   }, [id, router, queryPage]);
+
+  // Sincroniza fila offline quando internet voltar dentro do leitor
+  useEffect(() => {
+    if (!userId || typeof window === 'undefined') return;
+    const onOnline = () => {
+      flushOfflineQueue(supabase, userId);
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [userId]);
 
   // ─── Wake Lock ────────────────────────────────────────────────────────────
 
@@ -331,6 +457,11 @@ function ReaderContent() {
     if (hasStreakRef.current || !userId) return;
     hasStreakRef.current = true;
 
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      await enqueueOfflineAction({ type: 'streak', userId });
+      return;
+    }
+
     const res = await recordDailyStreak(supabase, userId);
     if (!res.updated) return;
 
@@ -347,6 +478,11 @@ function ReaderContent() {
     if (amount === 0 || !userId) return;
     pendingXpRef.current = 0;
 
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      await enqueueOfflineAction({ type: 'xp', userId, amount });
+      return;
+    }
+
     const result = await awardReadingXp(supabase, userId, amount);
     if (!result) return;
 
@@ -361,6 +497,51 @@ function ReaderContent() {
     if (xpFlushRef.current) clearTimeout(xpFlushRef.current);
     xpFlushRef.current = setTimeout(flushXp, 3000);
   }, [flushXp]);
+
+  // Validação real de Streak: exige >= 5 páginas viradas com >= 5s cada e >= 2 min de leitura ativa
+  const recordActiveReadingTurn = useCallback(() => {
+    const now = Date.now();
+    const elapsedSecs = (now - lastTurnAtRef.current) / 1000;
+    lastTurnAtRef.current = now;
+
+    if (!userId || hasStreakRef.current) return;
+    if (elapsedSecs < 5) return; // Ignora cliques/swipes rápidos seguidos
+
+    const creditedSecs = Math.min(elapsedSecs, 180); // Limita tempo ocioso por página a 3 min
+    const key = `ibread_daily_streak_${userId}_${getLocalDateString()}`;
+
+    let state = { pages: 0, seconds: 0, earned: false };
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw) state = { ...state, ...JSON.parse(raw) };
+    } catch {
+      // ignora erro de parse
+    }
+
+    if (state.earned) {
+      hasStreakRef.current = true;
+      return;
+    }
+
+    state.pages += 1;
+    state.seconds += creditedSecs;
+
+    if (state.pages >= 5 && state.seconds >= 120) {
+      state.earned = true;
+      try {
+        localStorage.setItem(key, JSON.stringify(state));
+      } catch {
+        // silencioso
+      }
+      updateStreak();
+    } else {
+      try {
+        localStorage.setItem(key, JSON.stringify(state));
+      } catch {
+        // silencioso
+      }
+    }
+  }, [userId, updateStreak]);
 
   const calcTime = useCallback((current: number, total: number) => {
     const now = Date.now();
@@ -391,18 +572,33 @@ function ReaderContent() {
         .find((item) => item.pageNumber && item.pageNumber <= clamped);
       if (matchingToc) setCurrentChapter(matchingToc.label);
 
-      await supabase
-        .from('books')
-        .update({
+      const nowIso = new Date().toISOString();
+      if (typeof navigator !== 'undefined' && !navigator.onLine && userId) {
+        await enqueueOfflineAction({
+          type: 'progress',
+          userId,
+          bookId: book.id,
           current_page: clamped,
           total_pages: total,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', book.id);
+          updated_at: nowIso,
+        });
+      } else {
+        await supabase
+          .from('books')
+          .update({
+            current_page: clamped,
+            total_pages: total,
+            updated_at: nowIso,
+          })
+          .eq('id', book.id);
+      }
 
-      if (countXp) queueXp();
+      if (countXp && clamped !== currentPageRef.current) {
+        recordActiveReadingTurn();
+        queueXp();
+      }
     },
-    [book?.id, calcTime, queueXp]
+    [book?.id, userId, calcTime, queueXp, recordActiveReadingTurn]
   );
 
   const goPrev = useCallback(() => {
@@ -472,7 +668,9 @@ function ReaderContent() {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const ePub = (ePubModule as any).default || ePubModule;
         const { data: { publicUrl } } = supabase.storage.from('pdfs').getPublicUrl(bookPdfUrl!);
-        const bi = ePub(publicUrl, { openAs: 'epub' });
+        const bi = offlineBufferRef.current
+          ? ePub(offlineBufferRef.current.slice(0))
+          : ePub(publicUrl, { openAs: 'epub' });
         localBook = bi;
         bookInstanceRef.current = bi;
 
@@ -490,11 +688,7 @@ function ReaderContent() {
         });
         renditionRef.current = rendition;
 
-        // Timer de streak começa ao abrir o livro
-        if (streakTimerRef.current) clearTimeout(streakTimerRef.current);
-        streakTimerRef.current = setTimeout(() => {
-          if (mounted) updateStreak();
-        }, 30000);
+        lastTurnAtRef.current = Date.now();
 
         rendition.on('click', () => {
           setUiVisible((v) => !v);
@@ -511,21 +705,37 @@ function ReaderContent() {
           }
         });
 
-        const applyEpubTheme = (th: ReaderTheme) => {
+        const applyEpubTheme = (
+          th: ReaderTheme,
+          size: number = fontSizeRef.current,
+          family: ReaderFontFamily = fontFamilyRef.current
+        ) => {
           const cfg = THEMES[th];
-          rendition.themes.override('body', {
-            background: `${cfg.epubBg} !important`,
-            color: `${cfg.epubColor} !important`,
-            'font-family': `${cfg.epubFont} !important`,
-            padding: '40px !important',
-            'line-height': '1.8 !important',
+          const fontStack = FONT_STACKS[family];
+          rendition.themes.register('ibread', {
+            'html, body': {
+              background: `${cfg.epubBg} !important`,
+              color: `${cfg.epubColor} !important`,
+              'font-family': `${fontStack} !important`,
+              'font-size': `${size}px !important`,
+              'line-height': '1.75 !important',
+            },
+            body: {
+              padding: '32px !important',
+            },
+            'p, div, span, li, blockquote, a': {
+              'font-family': 'inherit !important',
+              'font-size': 'inherit !important',
+              'line-height': 'inherit !important',
+            },
+            'h1, h2, h3, h4': {
+              'font-family': 'inherit !important',
+            },
           });
+          rendition.themes.select('ibread');
         };
 
-        rendition.themes.default({
-          body: { padding: '40px !important', 'line-height': '1.8 !important' },
-        });
-        applyEpubTheme(themeRef.current);
+        applyEpubTheme(themeRef.current, fontSizeRef.current, fontFamilyRef.current);
         applyThemeRef.current = applyEpubTheme;
 
         await bi.ready;
@@ -595,20 +805,34 @@ function ReaderContent() {
             setTimeLeft(calcTime(current, totalLocs));
           }
 
-          await supabase
-            .from('books')
-            .update({
+          const nowIso = new Date().toISOString();
+          if (typeof navigator !== 'undefined' && !navigator.onLine && userId && bookId) {
+            await enqueueOfflineAction({
+              type: 'progress',
+              userId,
+              bookId,
               current_page: current,
               ...(totalLocs > 0 ? { total_pages: totalLocs } : {}),
               last_cfi: cfi,
-              updated_at: new Date().toISOString(),
-            })
-            .eq('id', bookId);
+              updated_at: nowIso,
+            });
+          } else {
+            await supabase
+              .from('books')
+              .update({
+                current_page: current,
+                ...(totalLocs > 0 ? { total_pages: totalLocs } : {}),
+                last_cfi: cfi,
+                updated_at: nowIso,
+              })
+              .eq('id', bookId);
+          }
 
           if (isFirstRelocated) {
             isFirstRelocated = false;
             return;
           }
+          recordActiveReadingTurn();
           queueXp();
         });
 
@@ -644,7 +868,6 @@ function ReaderContent() {
 
     return () => {
       mounted = false;
-      if (streakTimerRef.current) clearTimeout(streakTimerRef.current);
       if (xpFlushRef.current) clearTimeout(xpFlushRef.current);
       if (pendingXpRef.current > 0) flushXp();
       renditionRef.current?.destroy();
@@ -653,21 +876,17 @@ function ReaderContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isEpub, bookId, bookPdfUrl, userId]);
 
-  // ─── Timer de Streak para PDF ─────────────────────────────────────────────
+  // ─── Limpeza de XP ao fechar leitor PDF ───────────────────────────────────
 
   useEffect(() => {
     if (!bookId || !userId || fileFormat !== 'pdf') return;
-    if (streakTimerRef.current) clearTimeout(streakTimerRef.current);
-    streakTimerRef.current = setTimeout(() => {
-      updateStreak();
-    }, 30000);
+    lastTurnAtRef.current = Date.now();
 
     return () => {
-      if (streakTimerRef.current) clearTimeout(streakTimerRef.current);
       if (xpFlushRef.current) clearTimeout(xpFlushRef.current);
       if (pendingXpRef.current > 0) flushXp();
     };
-  }, [bookId, userId, fileFormat, updateStreak, flushXp]);
+  }, [bookId, userId, fileFormat, flushXp]);
 
   // ─── Callbacks do PDF ─────────────────────────────────────────────────────
 
@@ -700,11 +919,22 @@ function ReaderContent() {
     setLoading(false);
   }, []);
 
-  // ─── Mudança de tema ──────────────────────────────────────────────────────
+  // ─── Mudança de tema & tipografia ─────────────────────────────────────────
 
   const changeTheme = (t: ReaderTheme) => {
     setTheme(t);
-    applyThemeRef.current?.(t);
+    applyThemeRef.current?.(t, fontSize, fontFamily);
+  };
+
+  const changeFontSize = (nextSize: number) => {
+    const clamped = Math.max(14, Math.min(28, nextSize));
+    setFontSize(clamped);
+    applyThemeRef.current?.(theme, clamped, fontFamily);
+  };
+
+  const changeFontFamily = (nextFamily: ReaderFontFamily) => {
+    setFontFamily(nextFamily);
+    applyThemeRef.current?.(theme, fontSize, nextFamily);
   };
 
   // ─── Marcador (Bookmark) ──────────────────────────────────────────────────
@@ -729,6 +959,31 @@ function ReaderContent() {
         setBookmarks((prev) => prev.filter((b) => b.id !== currentBookmark.id));
         showToast('🔖', 'Marcador removido', `Página ${currentBookmark.page_number}`);
       }
+      return;
+    }
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      await enqueueOfflineAction({
+        type: 'bookmark_add',
+        userId,
+        bookId: book.id,
+        cfi: isEpub ? currentCfiRef.current : null,
+        page_number: currentPage,
+        chapter_title: currentChapter,
+      });
+      setBookmarks((prev) => [
+        {
+          id: `offline-${Date.now()}`,
+          user_id: userId,
+          book_id: book.id,
+          cfi: isEpub ? currentCfiRef.current : null,
+          page_number: currentPage,
+          chapter_title: currentChapter,
+          created_at: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+      showToast('🔖', 'Página marcada (offline)', `Página ${currentPage}`);
       return;
     }
 
@@ -759,6 +1014,31 @@ function ReaderContent() {
 
   const saveHighlight = async (color: HighlightColor, noteText?: string) => {
     if (!pendingSelection || !userId || !book?.id) return;
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      await enqueueOfflineAction({
+        type: 'bookmark_add',
+        userId,
+        bookId: book.id,
+        cfi: isEpub ? currentCfiRef.current : null,
+        page_number: currentPage,
+        chapter_title: currentChapter,
+      });
+      setBookmarks((prev) => [
+        {
+          id: `offline-${Date.now()}`,
+          user_id: userId,
+          book_id: book.id,
+          cfi: isEpub ? currentCfiRef.current : null,
+          page_number: currentPage,
+          chapter_title: currentChapter,
+          created_at: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+      showToast('🔖', 'Página marcada (offline)', `Página ${currentPage}`);
+      return;
+    }
 
     const { data, error } = await supabase
       .from('book_highlights')
@@ -917,6 +1197,17 @@ function ReaderContent() {
 
             <div className="flex items-center gap-2 flex-shrink-0">
               <button
+                onClick={() => setTypographyOpen((v) => !v)}
+                className={`px-2.5 py-1.5 rounded-full text-xs font-black tracking-tight transition-colors ${
+                  isTypographyOpen ? 'bg-[#1A1A1A] text-white' : 'bg-black/5 hover:bg-black/10'
+                }`}
+                aria-label="Ajustar tamanho da fonte"
+                title="Tamanho da fonte"
+              >
+                Aa
+              </button>
+
+              <button
                 onClick={toggleBookmark}
                 className="p-2 rounded-full bg-black/5 hover:bg-black/10 transition-colors"
                 aria-label={currentBookmark ? 'Remover marcador' : 'Marcar página'}
@@ -943,6 +1234,87 @@ function ReaderContent() {
               </div>
             </div>
           </motion.header>
+        )}
+      </AnimatePresence>
+
+      {/* ── POPOVER DE TIPOGRAFIA (Aa) ── */}
+      <AnimatePresence>
+        {uiVisible && isTypographyOpen && (
+          <motion.div
+            initial={{ opacity: 0, y: -8, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -8, scale: 0.97 }}
+            className="absolute top-16 right-4 z-40 w-72 bg-white text-[#1A1A1A] border border-stone-200 rounded-2xl shadow-2xl p-4 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-black uppercase tracking-[0.2em] text-stone-400">
+                Tipografia
+              </span>
+              <span className="text-xs font-bold text-[#1A1A1A]">{fontSize}px</span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => changeFontSize(fontSize - 2)}
+                disabled={fontSize <= 14}
+                className="flex-1 py-2 rounded-xl bg-stone-100 hover:bg-stone-200 disabled:opacity-40 flex items-center justify-center gap-1 text-xs font-bold"
+                aria-label="Diminuir fonte"
+              >
+                <Minus size={13} />
+                A-
+              </button>
+              <button
+                onClick={() => changeFontSize(fontSize + 2)}
+                disabled={fontSize >= 28}
+                className="flex-1 py-2 rounded-xl bg-stone-100 hover:bg-stone-200 disabled:opacity-40 flex items-center justify-center gap-1 text-sm font-bold"
+                aria-label="Aumentar fonte"
+              >
+                <Plus size={14} />
+                A+
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              {([
+                { id: 'serif', label: 'Serifa' },
+                { id: 'sans', label: 'Sans' },
+                { id: 'mono', label: 'Mono' },
+              ] as const).map((f) => (
+                <button
+                  key={f.id}
+                  onClick={() => changeFontFamily(f.id)}
+                  className={`py-1.5 rounded-lg text-[11px] font-bold transition-colors ${
+                    fontFamily === f.id
+                      ? 'bg-[#1A1A1A] text-white'
+                      : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
+            {fileFormat === 'pdf' && (
+              <div className="pt-2 border-t border-stone-100 flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-[11px] font-bold">Texto Adaptável</p>
+                  <p className="text-[9px] text-stone-400">
+                    Ajusta a fonte do PDF sem dar zoom
+                  </p>
+                </div>
+                <button
+                  onClick={() => setPdfReflowMode((v) => !v)}
+                  className={`px-3 py-1.5 rounded-full text-[10px] font-bold transition-colors ${
+                    pdfReflowMode
+                      ? 'bg-[#1A1A1A] text-white'
+                      : 'bg-stone-100 text-stone-600'
+                  }`}
+                >
+                  {pdfReflowMode ? 'Ativo' : 'Ativar'}
+                </button>
+              </div>
+            )}
+          </motion.div>
         )}
       </AnimatePresence>
 
@@ -992,6 +1364,9 @@ function ReaderContent() {
               url={pdfPublicUrl}
               pageNumber={currentPage}
               theme={theme}
+              reflowMode={pdfReflowMode}
+              fontSize={fontSize}
+              fontFamily={fontFamily}
               onDocumentReady={handlePdfReady}
               onError={handlePdfError}
               onSelectText={(text) => {

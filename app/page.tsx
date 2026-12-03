@@ -9,6 +9,13 @@ import {
   type Badge,
   type UserStats,
 } from '@/lib/gamification';
+import {
+  flushOfflineQueue,
+  getUserSnapshot,
+  listOfflineBookIds,
+  listOfflineBooks,
+  saveUserSnapshot,
+} from '@/lib/offline';
 import type { Book } from '@/lib/types';
 import AuthScreen from '@/components/AuthScreen';
 import HomeView from '@/components/HomeView';
@@ -16,8 +23,9 @@ import LibraryView from '@/components/LibraryView';
 import NotesView from '@/components/NotesView';
 import ProgressView from '@/components/ProgressView';
 import BookUpload from '@/components/BookUpload';
+import SocialShareModal, { type SocialMomentId } from '@/components/SocialShareModal';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Home as HomeIcon, Library, Highlighter, Target, Loader2 } from 'lucide-react';
+import { Home as HomeIcon, Library, Highlighter, Target, Loader2, WifiOff } from 'lucide-react';
 
 type MainTab = 'home' | 'library' | 'notes' | 'progress';
 
@@ -33,8 +41,45 @@ export default function Home() {
   const [statsLoaded, setStatsLoaded] = useState(false);
   const [isUploadOpen, setIsUploadOpen] = useState(false);
   const [newBadge, setNewBadge] = useState<Badge | null>(null);
+  const [offlineIds, setOfflineIds] = useState<string[]>([]);
+  const [isOffline, setIsOffline] = useState(false);
+  const [shareState, setShareState] = useState<{
+    book: Book | null;
+    moment: SocialMomentId;
+  } | null>(null);
 
   const checkingBadgesRef = useRef(false);
+
+  // Registra Service Worker e monitora estado online/offline
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
+
+    const syncStatus = () => {
+      setIsOffline(!navigator.onLine);
+    };
+    syncStatus();
+
+    const onOnline = () => {
+      setIsOffline(false);
+      if (user?.id) {
+        flushOfflineQueue(supabase, user.id).then((synced) => {
+          if (synced > 0) loadUserDataRef.current?.(user.id);
+        });
+      }
+    };
+    const onOffline = () => setIsOffline(true);
+
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [user?.id]);
 
   // Monitora sessão Auth
   useEffect(() => {
@@ -65,9 +110,32 @@ export default function Home() {
     };
   }, []);
 
+  const loadUserDataRef = useRef<((uid: string) => Promise<void>) | null>(null);
+
   const loadUserData = useCallback(async (uid: string) => {
     setDataLoading(true);
     try {
+      const savedOfflineIds = await listOfflineBookIds();
+      setOfflineIds(savedOfflineIds);
+
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        const [snapshot, offlineBooks] = await Promise.all([
+          getUserSnapshot(uid),
+          listOfflineBooks(),
+        ]);
+        if (offlineBooks.length > 0) {
+          setBooks(offlineBooks);
+        } else if (snapshot?.books) {
+          setBooks(snapshot.books);
+        }
+        if (snapshot?.stats) setStats(snapshot.stats);
+        if (snapshot?.unlockedBadgeIds) setUnlockedBadgeIds(snapshot.unlockedBadgeIds);
+        setStatsLoaded(true);
+        return;
+      }
+
+      await flushOfflineQueue(supabase, uid);
+
       const [booksRes, loadedStats, badgeRes] = await Promise.all([
         supabase
           .from('books')
@@ -78,9 +146,28 @@ export default function Home() {
         supabase.from('user_badges').select('badge_id').eq('user_id', uid),
       ]);
 
-      if (!booksRes.error) setBooks((booksRes.data as Book[]) || []);
-      setUnlockedBadgeIds(badgeRes.data?.map((b: { badge_id: string }) => b.badge_id) ?? []);
+      const nextBooks = !booksRes.error ? ((booksRes.data as Book[]) || []) : [];
+      const nextBadges = badgeRes.data?.map((b: { badge_id: string }) => b.badge_id) ?? [];
+
+      setBooks(nextBooks);
+      setUnlockedBadgeIds(nextBadges);
       if (loadedStats) setStats(loadedStats);
+      setStatsLoaded(true);
+
+      await saveUserSnapshot(uid, {
+        books: nextBooks,
+        stats: loadedStats,
+        unlockedBadgeIds: nextBadges,
+      });
+    } catch {
+      const [snapshot, offlineBooks] = await Promise.all([
+        getUserSnapshot(uid),
+        listOfflineBooks(),
+      ]);
+      if (offlineBooks.length > 0) setBooks(offlineBooks);
+      else if (snapshot?.books) setBooks(snapshot.books);
+      if (snapshot?.stats) setStats(snapshot.stats);
+      if (snapshot?.unlockedBadgeIds) setUnlockedBadgeIds(snapshot.unlockedBadgeIds);
       setStatsLoaded(true);
     } finally {
       setDataLoading(false);
@@ -88,14 +175,18 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
+    loadUserDataRef.current = loadUserData;
+  }, [loadUserData]);
+
+  useEffect(() => {
     if (user?.id) {
       loadUserData(user.id);
     }
   }, [user?.id, loadUserData]);
 
-  // Verifica conquistas após stats + badges iniciais carregarem
+  // Verifica conquistas após stats + badges iniciais carregarem (apenas quando online)
   useEffect(() => {
-    if (!user?.id || !statsLoaded || !stats || checkingBadgesRef.current) return;
+    if (isOffline || !user?.id || !statsLoaded || !stats || checkingBadgesRef.current) return;
 
     let cancelled = false;
     const runBadgeSync = async () => {
@@ -124,7 +215,7 @@ export default function Home() {
     return () => {
       cancelled = true;
     };
-  }, [user?.id, statsLoaded, stats, unlockedBadgeIds, books.length]);
+  }, [isOffline, user?.id, statsLoaded, stats, unlockedBadgeIds, books.length]);
 
   const existingCollections = useMemo(() => {
     const set = new Set<string>();
@@ -148,6 +239,13 @@ export default function Home() {
 
   return (
     <div className="min-h-screen bg-[#F8F9F7]">
+      {isOffline && (
+        <div className="bg-[#1A1A1A] text-white text-[11px] font-bold px-4 py-2 flex items-center justify-center gap-2">
+          <WifiOff size={13} />
+          <span>Modo offline — exibindo livros salvos no dispositivo</span>
+        </div>
+      )}
+
       {dataLoading && books.length === 0 ? (
         <div className="min-h-screen flex items-center justify-center">
           <Loader2 className="animate-spin text-stone-300" size={32} />
@@ -162,6 +260,9 @@ export default function Home() {
               onOpenProgress={() => setActiveTab('progress')}
               onOpenLibrary={() => setActiveTab('library')}
               onOpenUpload={() => setIsUploadOpen(true)}
+              onShareBook={(targetBook) =>
+                setShareState({ book: targetBook, moment: 'pages_milestone' })
+              }
             />
           )}
 
@@ -170,6 +271,11 @@ export default function Home() {
               books={books}
               onBooksChange={setBooks}
               onOpenUpload={() => setIsUploadOpen(true)}
+              onShareBook={(targetBook) =>
+                setShareState({ book: targetBook, moment: 'pages_milestone' })
+              }
+              offlineBookIds={offlineIds}
+              onOfflineIdsChange={setOfflineIds}
             />
           )}
 
@@ -184,6 +290,9 @@ export default function Home() {
               stats={stats}
               unlockedBadgeIds={unlockedBadgeIds}
               onStatsUpdated={setStats}
+              onOpenShare={() =>
+                setShareState({ book: books[0] || null, moment: 'streak_habit' })
+              }
             />
           )}
         </>
@@ -213,6 +322,16 @@ export default function Home() {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* ── MODAL SOCIAL SHARE ── */}
+      <SocialShareModal
+        isOpen={Boolean(shareState)}
+        onClose={() => setShareState(null)}
+        book={shareState?.book ?? null}
+        books={books}
+        streakCount={stats?.streak_count ?? 0}
+        initialMoment={shareState?.moment ?? 'pages_milestone'}
+      />
 
       {/* ── TOAST DE CONQUISTA ── */}
       <AnimatePresence>

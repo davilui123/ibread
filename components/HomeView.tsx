@@ -5,7 +5,7 @@ import { getBookProgressPercent, type Book } from '@/lib/types';
 import { isStreakActiveForDate, type UserStats } from '@/lib/gamification';
 import { motion } from 'framer-motion';
 import {
-  Play, BookMarked, Flame, User, ChevronRight, Plus, CheckCircle2, BookOpen
+  Play, BookMarked, Flame, User, ChevronRight, Plus, CheckCircle2, BookOpen, Share2
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -16,6 +16,7 @@ interface HomeViewProps {
   onOpenProgress: () => void;
   onOpenLibrary: () => void;
   onOpenUpload: () => void;
+  onShareBook: (book: Book) => void;
 }
 
 export default function HomeView({
@@ -25,6 +26,7 @@ export default function HomeView({
   onOpenProgress,
   onOpenLibrary,
   onOpenUpload,
+  onShareBook,
 }: HomeViewProps) {
   const weeklyGoal = stats?.weekly_goal || 50;
   const weeklyPages = stats?.weekly_pages ?? 0;
@@ -175,57 +177,71 @@ export default function HomeView({
                   </button>
                 </div>
 
-                <Link href={`/reader/${currentBook.id}`}>
-                  <motion.div
-                    whileTap={{ scale: 0.985 }}
-                    className="bg-white rounded-3xl p-4 border border-stone-100 shadow-[0_20px_45px_rgba(0,0,0,0.05)] flex items-center gap-4 group"
-                  >
-                    <div className="w-24 h-36 rounded-2xl overflow-hidden shadow-md bg-stone-100 flex-shrink-0 flex items-center justify-center">
-                      {currentBook.cover_url ? (
-                        <img
-                          src={currentBook.cover_url}
-                          alt={currentBook.title}
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <BookMarked size={26} className="text-stone-300" />
-                      )}
-                    </div>
-
-                    <div className="flex-1 min-w-0 py-1">
-                      <span className="inline-block text-[9px] font-black uppercase tracking-widest px-2 py-0.5 rounded-full bg-stone-100 text-stone-500 mb-2">
-                        {currentBook.pdf_url?.toLowerCase().endsWith('.pdf') ? 'PDF' : 'ePUB'}
-                      </span>
-                      <h3 className="text-base font-bold leading-snug text-[#1A1A1A] line-clamp-2">
-                        {currentBook.title}
-                      </h3>
-                      <p className="text-xs text-stone-400 font-medium truncate mt-0.5 mb-4">
-                        {currentBook.author}
-                      </p>
-
-                      <div className="space-y-1.5">
-                        <div className="w-full h-1.5 bg-stone-100 rounded-full overflow-hidden">
-                          <div
-                            className="h-full bg-[#1A1A1A] rounded-full transition-all duration-700"
-                            style={{ width: `${Math.max(getBookProgressPercent(currentBook), 2)}%` }}
+                <div className="relative group">
+                  <Link href={`/reader/${currentBook.id}`}>
+                    <motion.div
+                      whileTap={{ scale: 0.985 }}
+                      className="bg-white rounded-3xl p-4 border border-stone-100 shadow-[0_20px_45px_rgba(0,0,0,0.05)] flex items-center gap-4"
+                    >
+                      <div className="w-24 h-36 rounded-2xl overflow-hidden shadow-md bg-stone-100 flex-shrink-0 flex items-center justify-center">
+                        {currentBook.cover_url ? (
+                          <img
+                            src={currentBook.cover_url}
+                            alt={currentBook.title}
+                            className="w-full h-full object-cover"
                           />
-                        </div>
-                        <div className="flex items-center justify-between text-[10px] font-bold text-stone-400">
-                          <span>{getBookProgressPercent(currentBook)}% lido</span>
-                          {currentBook.total_pages > 0 && (
-                            <span>
-                              pág. {currentBook.current_page || 1} / {currentBook.total_pages}
-                            </span>
-                          )}
+                        ) : (
+                          <BookMarked size={26} className="text-stone-300" />
+                        )}
+                      </div>
+
+                      <div className="flex-1 min-w-0 py-1 pr-6">
+                        <span className="inline-block text-[9px] font-black uppercase tracking-widest px-2 py-0.5 rounded-full bg-stone-100 text-stone-500 mb-2">
+                          {currentBook.pdf_url?.toLowerCase().endsWith('.pdf') ? 'PDF' : 'ePUB'}
+                        </span>
+                        <h3 className="text-base font-bold leading-snug text-[#1A1A1A] line-clamp-2">
+                          {currentBook.title}
+                        </h3>
+                        <p className="text-xs text-stone-400 font-medium truncate mt-0.5 mb-4">
+                          {currentBook.author}
+                        </p>
+
+                        <div className="space-y-1.5">
+                          <div className="w-full h-1.5 bg-stone-100 rounded-full overflow-hidden">
+                            <div
+                              className="h-full bg-[#1A1A1A] rounded-full transition-all duration-700"
+                              style={{ width: `${Math.max(getBookProgressPercent(currentBook), 2)}%` }}
+                            />
+                          </div>
+                          <div className="flex items-center justify-between text-[10px] font-bold text-stone-400">
+                            <span>{getBookProgressPercent(currentBook)}% lido</span>
+                            {currentBook.total_pages > 0 && (
+                              <span>
+                                pág. {currentBook.current_page || 1} / {currentBook.total_pages}
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </div>
-                    </div>
 
-                    <div className="w-11 h-11 rounded-full bg-[#1A1A1A] text-white flex items-center justify-center shadow-lg shadow-black/15 group-hover:scale-105 transition-transform flex-shrink-0">
-                      <Play size={15} fill="currentColor" className="ml-0.5" />
-                    </div>
-                  </motion.div>
-                </Link>
+                      <div className="w-11 h-11 rounded-full bg-[#1A1A1A] text-white flex items-center justify-center shadow-lg shadow-black/15 group-hover:scale-105 transition-transform flex-shrink-0">
+                        <Play size={15} fill="currentColor" className="ml-0.5" />
+                      </div>
+                    </motion.div>
+                  </Link>
+                  <button
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onShareBook(currentBook);
+                    }}
+                    className="absolute top-3 right-3 p-2 rounded-full bg-stone-50 text-stone-400 hover:text-[#1A1A1A] hover:bg-stone-100 transition-colors z-10"
+                    aria-label="Criar post social"
+                    title="Compartilhar progresso"
+                  >
+                    <Share2 size={14} />
+                  </button>
+                </div>
               </section>
             )}
 

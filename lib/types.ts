@@ -15,6 +15,7 @@ export interface Book {
   total_pages: number;
   last_cfi?: string | null;
   category?: string | null;
+  series_order?: number | null;
   status?: BookStatus | null;
   personal_notes?: string | null;
   updated_at: string;
@@ -127,4 +128,13 @@ export async function deleteBookWithAssets(
 export function getBookProgressPercent(book: Pick<Book, 'current_page' | 'total_pages'>): number {
   if (!book.total_pages || book.total_pages <= 0) return 0;
   return Math.min(100, Math.max(0, Math.round((book.current_page / book.total_pages) * 100)));
+}
+
+export function normalizeSearchText(value: string | null | undefined): string {
+  if (!value) return '';
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
 }

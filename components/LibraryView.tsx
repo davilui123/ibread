@@ -47,6 +47,7 @@ export default function LibraryView({
   const [editingCollection, setEditingCollection] = useState('');
   const [editingOrder, setEditingOrder] = useState('');
   const [savingBook, setSavingBook] = useState(false);
+  const [savedFeedback, setSavedFeedback] = useState(false);
   const [downloadingOfflineId, setDownloadingOfflineId] = useState<string | null>(null);
 
   const collections = useMemo(() => {
@@ -87,9 +88,11 @@ export default function LibraryView({
 
   const handleUpdateBook = async (
     bookId: string,
-    updates: Partial<Pick<Book, 'status' | 'category' | 'series_order'>>
+    updates: Partial<Pick<Book, 'status' | 'category' | 'series_order' | 'current_page' | 'total_pages'>>,
+    showSaved = false
   ) => {
     setSavingBook(true);
+    setSavedFeedback(false);
     try {
       const { error } = await supabase.from('books').update(updates).eq('id', bookId);
       if (error) throw error;
@@ -98,6 +101,10 @@ export default function LibraryView({
         prev.map((b) => (b.id === bookId ? { ...b, ...updates } : b))
       );
       setMenuBook((prev) => (prev && prev.id === bookId ? { ...prev, ...updates } : prev));
+      if (showSaved) {
+        setSavedFeedback(true);
+        setTimeout(() => setSavedFeedback(false), 1800);
+      }
     } catch (err) {
       console.error('Erro ao atualizar livro:', err);
       alert('Não foi possível atualizar o livro.');
@@ -248,6 +255,7 @@ export default function LibraryView({
             {filteredBooks.map((book) => {
               const pct = getBookProgressPercent(book);
               const isPdf = book.pdf_url?.toLowerCase().endsWith('.pdf');
+              const formatLabel = !book.pdf_url ? 'FÍSICO' : isPdf ? 'PDF' : 'ePUB';
               return (
                 <div key={book.id} className="relative group">
                   <Link href={`/reader/${book.id}`} className="flex flex-col">
@@ -267,7 +275,7 @@ export default function LibraryView({
 
                       <div className="absolute top-2 left-2 flex items-center gap-1">
                         <span className="text-[8px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-black/65 text-white backdrop-blur-sm">
-                          {isPdf ? 'PDF' : 'ePUB'}
+                          {formatLabel}
                         </span>
                         {book.series_order != null && (
                           <span className="text-[9px] font-black px-2 py-0.5 rounded-full bg-white/95 text-[#1A1A1A] shadow-sm">
@@ -312,6 +320,7 @@ export default function LibraryView({
                       e.stopPropagation();
                       setEditingCollection(book.category || '');
                       setEditingOrder(book.series_order != null ? String(book.series_order) : '');
+                      setSavedFeedback(false);
                       setMenuBook(book);
                     }}
                     className="absolute top-2 right-2 w-7 h-7 rounded-full bg-white/90 backdrop-blur-sm text-stone-600 shadow-md flex items-center justify-center hover:bg-white transition-colors"
@@ -341,7 +350,7 @@ export default function LibraryView({
               initial={{ y: 40, opacity: 0 }}
               animate={{ y: 0, opacity: 1 }}
               exit={{ y: 40, opacity: 0 }}
-              className="fixed bottom-6 left-1/2 -translate-x-1/2 w-[calc(100%-2rem)] max-w-md bg-white rounded-3xl shadow-2xl border border-stone-100 p-6 z-[120]"
+              className="fixed bottom-6 left-1/2 -translate-x-1/2 w-[calc(100%-2rem)] max-w-md max-h-[85vh] overflow-y-auto bg-white rounded-3xl shadow-2xl border border-stone-100 p-6 z-[120]"
             >
               <div className="flex items-start justify-between gap-3 mb-5">
                 <div className="min-w-0">
@@ -351,6 +360,7 @@ export default function LibraryView({
                   <h3 className="text-sm font-bold truncate mt-0.5">{menuBook.title}</h3>
                 </div>
                 <button
+                  type="button"
                   onClick={() => setMenuBook(null)}
                   className="p-1.5 rounded-full bg-stone-50 text-stone-400"
                 >
@@ -373,8 +383,20 @@ export default function LibraryView({
                     return (
                       <button
                         key={st.id}
+                        type="button"
                         disabled={savingBook}
-                        onClick={() => handleUpdateBook(menuBook.id, { status: st.id })}
+                        onClick={() => {
+                          if (st.id === 'finalizado') {
+                            const targetTotal = menuBook.total_pages > 0 ? menuBook.total_pages : 1;
+                            handleUpdateBook(menuBook.id, {
+                              status: 'finalizado',
+                              current_page: targetTotal,
+                              total_pages: targetTotal,
+                            });
+                          } else {
+                            handleUpdateBook(menuBook.id, { status: st.id });
+                          }
+                        }}
                         className={`py-2 px-2 rounded-xl text-[11px] font-bold border flex items-center justify-center gap-1 transition-all ${
                           active
                             ? 'bg-[#1A1A1A] text-white border-[#1A1A1A]'
@@ -394,13 +416,13 @@ export default function LibraryView({
                 <p className="text-[10px] font-bold uppercase tracking-widest text-stone-400 mb-2">
                   Coleção & Ordem na Série
                 </p>
-                <div className="flex gap-2">
+                <div className="flex gap-2 items-center">
                   <input
                     type="text"
                     value={editingCollection}
                     onChange={(e) => setEditingCollection(e.target.value)}
                     placeholder="Ex: Ficção, Clássicos..."
-                    className="flex-1 bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs font-semibold outline-none focus:border-[#1A1A1A]"
+                    className="flex-1 min-w-0 bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs font-semibold outline-none focus:border-[#1A1A1A]"
                   />
                   <input
                     type="number"
@@ -408,55 +430,73 @@ export default function LibraryView({
                     value={editingOrder}
                     onChange={(e) => setEditingOrder(e.target.value)}
                     placeholder="#1"
-                    className="w-16 bg-stone-50 border border-stone-200 rounded-xl px-2 py-2 text-xs font-bold text-center outline-none focus:border-[#1A1A1A]"
+                    className="w-14 shrink-0 bg-stone-50 border border-stone-200 rounded-xl px-2 py-2 text-xs font-bold text-center outline-none focus:border-[#1A1A1A]"
                     aria-label="Número na coleção"
                   />
                   <button
+                    type="button"
                     disabled={savingBook}
                     onClick={() => {
                       const parsed = editingOrder.trim() ? Number(editingOrder) : null;
-                      handleUpdateBook(menuBook.id, {
-                        category: editingCollection.trim() || null,
-                        series_order:
-                          parsed && Number.isFinite(parsed) ? Math.round(parsed) : null,
-                      });
+                      handleUpdateBook(
+                        menuBook.id,
+                        {
+                          category: editingCollection.trim() || null,
+                          series_order:
+                            parsed && Number.isFinite(parsed) ? Math.round(parsed) : null,
+                        },
+                        true
+                      );
                     }}
-                    className="px-4 py-2 rounded-xl bg-[#1A1A1A] text-white text-xs font-bold disabled:opacity-40"
+                    className="shrink-0 px-3.5 py-2 rounded-xl bg-[#1A1A1A] text-white text-xs font-bold flex items-center gap-1 disabled:opacity-40"
                   >
-                    Salvar
+                    {savedFeedback ? (
+                      <>
+                        <Check size={13} />
+                        Salvo
+                      </>
+                    ) : savingBook ? (
+                      '...'
+                    ) : (
+                      'Salvar'
+                    )}
                   </button>
                 </div>
               </div>
 
               <div className="space-y-2">
-                <button
-                  disabled={downloadingOfflineId === menuBook.id}
-                  onClick={() => handleToggleOffline(menuBook)}
-                  className={`w-full py-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-colors ${
-                    offlineBookIds.includes(menuBook.id)
-                      ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                      : 'bg-stone-100 hover:bg-stone-200 text-[#1A1A1A]'
-                  }`}
-                >
-                  {downloadingOfflineId === menuBook.id ? (
-                    <>
-                      <Loader2 size={14} className="animate-spin" />
-                      Baixando para o dispositivo...
-                    </>
-                  ) : offlineBookIds.includes(menuBook.id) ? (
-                    <>
-                      <Check size={14} />
-                      Disponível Offline (Toque para remover)
-                    </>
-                  ) : (
-                    <>
-                      <DownloadCloud size={14} />
-                      Baixar para ler Offline
-                    </>
-                  )}
-                </button>
+                {menuBook.pdf_url && (
+                  <button
+                    type="button"
+                    disabled={downloadingOfflineId === menuBook.id}
+                    onClick={() => handleToggleOffline(menuBook)}
+                    className={`w-full py-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-colors ${
+                      offlineBookIds.includes(menuBook.id)
+                        ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                        : 'bg-stone-100 hover:bg-stone-200 text-[#1A1A1A]'
+                    }`}
+                  >
+                    {downloadingOfflineId === menuBook.id ? (
+                      <>
+                        <Loader2 size={14} className="animate-spin" />
+                        Baixando para o dispositivo...
+                      </>
+                    ) : offlineBookIds.includes(menuBook.id) ? (
+                      <>
+                        <Check size={14} />
+                        Disponível Offline (Toque para remover)
+                      </>
+                    ) : (
+                      <>
+                        <DownloadCloud size={14} />
+                        Baixar para ler Offline
+                      </>
+                    )}
+                  </button>
+                )}
 
                 <button
+                  type="button"
                   onClick={() => {
                     const target = menuBook;
                     setMenuBook(null);

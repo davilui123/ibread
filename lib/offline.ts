@@ -98,6 +98,9 @@ export async function downloadBookOffline(
   supabase: SupabaseClient,
   book: Book
 ): Promise<OfflineBookRecord> {
+  if (!book.pdf_url) {
+    throw new Error('Livro físico não possui arquivo digital para download offline.');
+  }
   const { data: { publicUrl } } = supabase.storage.from('pdfs').getPublicUrl(book.pdf_url);
   const fileRes = await fetch(publicUrl);
   if (!fileRes.ok) {

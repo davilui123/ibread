@@ -10,7 +10,7 @@ export interface Book {
   author: string;
   description?: string | null;
   cover_url: string | null;
-  pdf_url: string;
+  pdf_url: string | null;
   current_page: number;
   total_pages: number;
   last_cfi?: string | null;
@@ -125,7 +125,10 @@ export async function deleteBookWithAssets(
   }
 }
 
-export function getBookProgressPercent(book: Pick<Book, 'current_page' | 'total_pages'>): number {
+export function getBookProgressPercent(
+  book: Pick<Book, 'current_page' | 'total_pages' | 'status'>
+): number {
+  if (book.status === 'finalizado') return 100;
   if (!book.total_pages || book.total_pages <= 0) return 0;
   return Math.min(100, Math.max(0, Math.round((book.current_page / book.total_pages) * 100)));
 }

@@ -329,9 +329,15 @@ function ReaderContent() {
       const loadedBook = bookRes.data as Book;
       setBook(loadedBook);
 
+      if (!loadedBook.pdf_url) {
+        setReaderError('Este livro foi cadastrado como obra física e não possui arquivo digital anexado.');
+        setLoading(false);
+        return;
+      }
+
       const { data: { publicUrl } } = supabase.storage
         .from('pdfs')
-        .getPublicUrl(loadedBook.pdf_url || '');
+        .getPublicUrl(loadedBook.pdf_url);
 
       const lowerUrl = (loadedBook.pdf_url || '').toLowerCase();
       let detectedFormat: 'epub' | 'pdf' = lowerUrl.endsWith('.pdf') ? 'pdf' : 'epub';
@@ -1332,8 +1338,21 @@ function ReaderContent() {
         )}
 
         {readerError ? (
-          <div className="text-center px-6">
-            <p className="text-sm font-bold text-red-500 mb-3">{readerError}</p>
+          <div className="text-center px-6 max-w-sm">
+            <p
+              className={`text-sm font-bold mb-2 ${
+                book && !book.pdf_url ? 'text-stone-700' : 'text-red-500'
+              }`}
+            >
+              {readerError}
+            </p>
+            {book && !book.pdf_url && (
+              <p className="text-xs text-stone-400 mb-4">
+                {book.status === 'finalizado'
+                  ? 'Obra marcada como 100% concluída na sua biblioteca.'
+                  : 'Você pode gerenciar status, coleção e posts sociais pela Biblioteca.'}
+              </p>
+            )}
             <button
               onClick={() => router.back()}
               className="px-4 py-2 rounded-full bg-[#1A1A1A] text-white text-xs font-bold"

@@ -261,7 +261,10 @@ export default function Home() {
               onOpenLibrary={() => setActiveTab('library')}
               onOpenUpload={() => setIsUploadOpen(true)}
               onShareBook={(targetBook) =>
-                setShareState({ book: targetBook, moment: 'pages_milestone' })
+                setShareState({
+                  book: targetBook,
+                  moment: targetBook.status === 'finalizado' ? 'finished' : 'pages_milestone',
+                })
               }
             />
           )}
@@ -272,7 +275,10 @@ export default function Home() {
               onBooksChange={setBooks}
               onOpenUpload={() => setIsUploadOpen(true)}
               onShareBook={(targetBook) =>
-                setShareState({ book: targetBook, moment: 'pages_milestone' })
+                setShareState({
+                  book: targetBook,
+                  moment: targetBook.status === 'finalizado' ? 'finished' : 'pages_milestone',
+                })
               }
               offlineBookIds={offlineIds}
               onOfflineIdsChange={setOfflineIds}

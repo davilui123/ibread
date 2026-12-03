@@ -197,7 +197,11 @@ export default function HomeView({
 
                       <div className="flex-1 min-w-0 py-1 pr-6">
                         <span className="inline-block text-[9px] font-black uppercase tracking-widest px-2 py-0.5 rounded-full bg-stone-100 text-stone-500 mb-2">
-                          {currentBook.pdf_url?.toLowerCase().endsWith('.pdf') ? 'PDF' : 'ePUB'}
+                          {!currentBook.pdf_url
+                            ? 'FÍSICO'
+                            : currentBook.pdf_url.toLowerCase().endsWith('.pdf')
+                            ? 'PDF'
+                            : 'ePUB'}
                         </span>
                         <h3 className="text-base font-bold leading-snug text-[#1A1A1A] line-clamp-2">
                           {currentBook.title}
@@ -230,6 +234,7 @@ export default function HomeView({
                     </motion.div>
                   </Link>
                   <button
+                    type="button"
                     onClick={(e) => {
                       e.preventDefault();
                       e.stopPropagation();

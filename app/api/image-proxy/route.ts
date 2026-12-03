@@ -23,6 +23,10 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'Invalid URL' }, { status: 400 });
   }
 
+  if (parsed.protocol === 'http:') {
+    parsed.protocol = 'https:';
+  }
+
   if (parsed.protocol !== 'https:' || !ALLOWED_HOSTS.has(parsed.hostname)) {
     return NextResponse.json({ error: 'Host not allowed' }, { status: 403 });
   }

@@ -36,9 +36,10 @@ export default function ProgressView({
   onStatsUpdated,
   onOpenShare,
 }: ProgressViewProps) {
-  const [goalInput, setGoalInput] = useState<string>(String(stats?.weekly_goal ?? 50));
+  const [goalDraft, setGoalDraft] = useState<string | null>(null);
   const [savingGoal, setSavingGoal] = useState(false);
   const [goalSaved, setGoalSaved] = useState(false);
+  const goalInput = goalDraft ?? String(stats?.weekly_goal ?? 50);
 
   const level = stats?.level ?? 1;
   const xp = stats?.xp ?? 0;
@@ -70,10 +71,12 @@ export default function ProgressView({
     const updated = await updateWeeklyGoal(supabase, user.id, nextGoal);
     setSavingGoal(false);
     if (updated) {
-      setGoalInput(String(updated.weekly_goal));
+      setGoalDraft(null);
       onStatsUpdated(updated);
       setGoalSaved(true);
       setTimeout(() => setGoalSaved(false), 2000);
+    } else {
+      alert('Não foi possível salvar a meta semanal. Tente novamente.');
     }
   };
 
@@ -227,10 +230,11 @@ export default function ProgressView({
                   min={5}
                   max={2000}
                   value={goalInput}
-                  onChange={(e) => setGoalInput(e.target.value)}
+                  onChange={(e) => setGoalDraft(e.target.value)}
                   className="w-16 bg-stone-50 border border-stone-200 rounded-xl px-2.5 py-1.5 text-xs font-bold text-center outline-none focus:border-[#1A1A1A]"
                 />
                 <button
+                  type="button"
                   disabled={savingGoal}
                   onClick={() => {
                     const parsed = Number(goalInput);

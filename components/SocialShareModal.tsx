@@ -100,8 +100,21 @@ function drawRoundedRect(
   h: number,
   r: number
 ) {
+  const radius = Math.min(r, w / 2, h / 2);
   ctx.beginPath();
-  ctx.roundRect(x, y, w, h, r);
+  if (typeof ctx.roundRect === 'function') {
+    ctx.roundRect(x, y, w, h, radius);
+  } else {
+    ctx.moveTo(x + radius, y);
+    ctx.lineTo(x + w - radius, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+    ctx.lineTo(x + w, y + h - radius);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+    ctx.lineTo(x + radius, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+    ctx.lineTo(x, y + radius);
+    ctx.quadraticCurveTo(x, y, x + radius, y);
+  }
   ctx.closePath();
 }
 
@@ -172,6 +185,8 @@ function SocialShareModalInner({
   } | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const latestBlobRef = useRef<Blob | null>(null);
+  const [downloadSaved, setDownloadSaved] = useState(false);
 
   const activeBook =
     (book && book.id === selectedBookId ? book : books.find((b) => b.id === selectedBookId)) ||
@@ -222,9 +237,13 @@ function SocialShareModalInner({
       }
     };
 
-    img.src = activeCoverUrl.startsWith('https://')
-      ? `/api/image-proxy?url=${encodeURIComponent(activeCoverUrl)}`
+    const normalizedUrl = activeCoverUrl.startsWith('http://')
+      ? `https://${activeCoverUrl.slice(7)}`
       : activeCoverUrl;
+
+    img.src = normalizedUrl.startsWith('https://')
+      ? `/api/image-proxy?url=${encodeURIComponent(normalizedUrl)}`
+      : normalizedUrl;
 
     return () => {
       cancelled = true;
@@ -239,6 +258,7 @@ function SocialShareModalInner({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    latestBlobRef.current = null;
     const W = 1080;
     const H = format === 'story' ? 1920 : 1350;
     canvas.width = W;
@@ -320,7 +340,7 @@ function SocialShareModalInner({
         case 'finished':
           badgeText = 'LIVRO CONCLUÍDO';
           headline = 'Terminei esta leitura!';
-          subline = activeBook.total_pages > 0
+          subline = activeBook.total_pages > 1
             ? `${activeBook.total_pages} páginas lidas.`
             : 'Mais uma obra na estante.';
           break;
@@ -513,6 +533,14 @@ function SocialShareModalInner({
       ctx.font = `700 18px ${sansFont}`;
       ctx.fillStyle = pal.muted;
       ctx.fillText('SUA ESTANTE DIGITAL', W / 2, footerY + 34);
+
+      try {
+        canvas.toBlob((blob) => {
+          latestBlobRef.current = blob;
+        }, 'image/png');
+      } catch {
+        latestBlobRef.current = null;
+      }
     };
 
     renderCard();
@@ -529,20 +557,69 @@ function SocialShareModalInner({
     streakCount,
   ]);
 
-  const handleDownload = () => {
-    if (!canvasRef.current || !activeBook) return;
+  const getCanvasPngBlob = async (): Promise<Blob | null> => {
+    if (latestBlobRef.current) return latestBlobRef.current;
+    const canvas = canvasRef.current;
+    if (!canvas) return null;
+
+    return new Promise<Blob | null>((resolve) => {
+      try {
+        canvas.toBlob((blob) => resolve(blob), 'image/png');
+      } catch {
+        resolve(null);
+      }
+    });
+  };
+
+  const triggerBlobDownload = (blob: Blob, fileName: string) => {
+    const objectUrl = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    const cleanTitle = activeBook.title.replace(/[^a-z0-9]/gi, '_').toLowerCase();
-    link.download = `ibread_${cleanTitle}_${moment}.png`;
-    link.href = canvasRef.current.toDataURL('image/png');
+    link.href = objectUrl;
+    link.download = fileName;
+    link.style.display = 'none';
+    document.body.appendChild(link);
     link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+    setDownloadSaved(true);
+    setTimeout(() => setDownloadSaved(false), 2000);
+  };
+
+  const handleDownload = async () => {
+    if (!canvasRef.current || !activeBook) return;
+    const cleanTitle = (activeBook.title || 'livro').replace(/[^a-z0-9]/gi, '_').toLowerCase();
+    const fileName = `ibread_${cleanTitle}_${moment}.png`;
+
+    const blob = await getCanvasPngBlob();
+    if (blob) {
+      triggerBlobDownload(blob, fileName);
+      return;
+    }
+
+    try {
+      const dataUrl = canvasRef.current.toDataURL('image/png');
+      const link = document.createElement('a');
+      link.href = dataUrl;
+      link.download = fileName;
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setDownloadSaved(true);
+      setTimeout(() => setDownloadSaved(false), 2000);
+    } catch {
+      alert('Não foi possível exportar a imagem deste livro.');
+    }
   };
 
   const handleNativeShare = async () => {
     if (!canvasRef.current || !activeBook) return;
-    canvasRef.current.toBlob(async (blob) => {
-      if (!blob) return;
-      const file = new File([blob], `ibread_${moment}.png`, { type: 'image/png' });
+    const cleanTitle = (activeBook.title || 'livro').replace(/[^a-z0-9]/gi, '_').toLowerCase();
+    const fileName = `ibread_${cleanTitle}_${moment}.png`;
+
+    const cachedBlob = latestBlobRef.current;
+    if (cachedBlob) {
+      const file = new File([cachedBlob], fileName, { type: 'image/png' });
       if (navigator.share && navigator.canShare?.({ files: [file] })) {
         try {
           await navigator.share({
@@ -551,12 +628,15 @@ function SocialShareModalInner({
             files: [file],
           });
           return;
-        } catch {
-          // usuário cancelou ou não suportado
+        } catch (err) {
+          if (err instanceof Error && err.name === 'AbortError') return;
         }
       }
-      handleDownload();
-    }, 'image/png');
+      triggerBlobDownload(cachedBlob, fileName);
+      return;
+    }
+
+    await handleDownload();
   };
 
   return (
@@ -761,13 +841,15 @@ function SocialShareModalInner({
                 {/* Botões de ação */}
                 <div className="grid grid-cols-2 gap-2.5">
                   <button
+                    type="button"
                     onClick={handleDownload}
                     className="py-3 rounded-xl bg-stone-100 hover:bg-stone-200 text-[#1A1A1A] text-xs font-bold flex items-center justify-center gap-2 transition-colors"
                   >
                     <Download size={15} />
-                    Baixar PNG
+                    {downloadSaved ? 'Imagem salva!' : 'Baixar PNG'}
                   </button>
                   <button
+                    type="button"
                     onClick={handleNativeShare}
                     className="py-3 rounded-xl bg-[#1A1A1A] text-white text-xs font-bold flex items-center justify-center gap-2 shadow-lg shadow-black/10"
                   >

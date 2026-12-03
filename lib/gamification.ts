@@ -396,6 +396,8 @@ export async function updateWeeklyGoal(
   weeklyGoal: number
 ): Promise<UserStats | null> {
   const clamped = Math.max(5, Math.min(2000, Math.round(weeklyGoal)));
+  await ensureUserStats(supabase, userId);
+
   const { data, error } = await supabase
     .from('user_stats')
     .update({ weekly_goal: clamped })

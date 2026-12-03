@@ -108,8 +108,8 @@ export default function BookUpload({
 
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!file || !formData.title.trim()) {
-      alert('Título e o arquivo (PDF ou ePUB) são obrigatórios!');
+    if (!formData.title.trim()) {
+      alert('O título do livro é obrigatório!');
       return;
     }
 
@@ -118,26 +118,29 @@ export default function BookUpload({
       const currentUser = user ?? (await supabase.auth.getUser()).data.user;
       if (!currentUser) throw new Error('Você precisa estar autenticado para enviar livros.');
 
-      // 1. Upload do Arquivo (PDF ou ePUB) garantindo extensão real pelos magic bytes
-      const detectedFormat = await detectBookFormat(file);
-      let cleanFileName = sanitizeFileName(file.name);
-      if (detectedFormat) {
-        cleanFileName = cleanFileName.replace(/\.(pdf|epub)$/i, '');
-        cleanFileName = `${cleanFileName}.${detectedFormat}`;
+      // 1. Upload do Arquivo Digital (opcional para livros físicos)
+      let filePath: string | null = null;
+      if (file) {
+        const detectedFormat = await detectBookFormat(file);
+        let cleanFileName = sanitizeFileName(file.name);
+        if (detectedFormat) {
+          cleanFileName = cleanFileName.replace(/\.(pdf|epub)$/i, '');
+          cleanFileName = `${cleanFileName}.${detectedFormat}`;
+        }
+        filePath = `files/${currentUser.id}/${Date.now()}_${cleanFileName}`;
+        const contentType =
+          detectedFormat === 'pdf'
+            ? 'application/pdf'
+            : detectedFormat === 'epub'
+            ? 'application/epub+zip'
+            : file.type || 'application/octet-stream';
+
+        const { error: fileError } = await supabase.storage
+          .from('pdfs')
+          .upload(filePath, file, { upsert: true, contentType });
+
+        if (fileError) throw new Error(`Erro no arquivo: ${fileError.message}`);
       }
-      const filePath = `files/${currentUser.id}/${Date.now()}_${cleanFileName}`;
-      const contentType =
-        detectedFormat === 'pdf'
-          ? 'application/pdf'
-          : detectedFormat === 'epub'
-          ? 'application/epub+zip'
-          : file.type || 'application/octet-stream';
-
-      const { error: fileError } = await supabase.storage
-        .from('pdfs')
-        .upload(filePath, file, { upsert: true, contentType });
-
-      if (fileError) throw new Error(`Erro no arquivo: ${fileError.message}`);
 
       // 2. Definir Capa
       let finalCoverUrl = previewCover;
@@ -154,14 +157,21 @@ export default function BookUpload({
 
       // 3. Salvar no Banco
       const parsedOrder = formData.seriesOrder.trim() ? Number(formData.seriesOrder) : null;
+      const rawPages = Number(formData.pages) || 0;
+      const totalPages =
+        rawPages > 0 ? Math.round(rawPages) : formData.status === 'finalizado' ? 1 : 0;
+      const currentPage =
+        formData.status === 'finalizado' ? Math.max(1, totalPages) : 1;
+
       const payload = {
         user_id: currentUser.id,
         title: formData.title.trim(),
         author: formData.author.trim() || 'Autor desconhecido',
         description: formData.description,
-        total_pages: formData.pages,
+        current_page: currentPage,
+        total_pages: totalPages,
         pdf_url: filePath,
-        cover_url: finalCoverUrl,
+        cover_url: finalCoverUrl || null,
         category: formData.category.trim() || null,
         series_order: parsedOrder && Number.isFinite(parsedOrder) ? Math.round(parsedOrder) : null,
         status: formData.status,
@@ -304,16 +314,17 @@ export default function BookUpload({
             <label className="text-[9px] font-bold uppercase tracking-[0.2em] text-stone-400 block mb-2">
               Lista inicial
             </label>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-3 gap-2">
               {([
-                { id: 'lendo', label: 'Lendo Agora' },
+                { id: 'lendo', label: 'Lendo' },
                 { id: 'quero_ler', label: 'Quero Ler' },
+                { id: 'finalizado', label: 'Finalizado' },
               ] as const).map((opt) => (
                 <button
                   key={opt.id}
                   type="button"
                   onClick={() => setFormData({ ...formData, status: opt.id })}
-                  className={`py-2 px-3 rounded-xl text-[11px] font-bold border transition-all ${
+                  className={`py-2 px-2.5 rounded-xl text-[11px] font-bold border transition-all ${
                     formData.status === opt.id
                       ? 'bg-[#1A1A1A] text-white border-[#1A1A1A]'
                       : 'bg-stone-50 text-stone-500 border-stone-100 hover:bg-stone-100'
@@ -325,17 +336,17 @@ export default function BookUpload({
             </div>
           </div>
 
-          {/* COLEÇÃO + ORDEM */}
+          {/* COLEÇÃO + ORDEM + PÁGINAS */}
           <div className="border-b border-stone-100 py-1.5">
-            <div className="grid grid-cols-[1fr_92px] gap-3 items-end">
-              <div>
+            <div className="grid grid-cols-[1fr_72px_76px] gap-2.5 items-end">
+              <div className="min-w-0">
                 <label className="text-[9px] font-bold uppercase tracking-[0.2em] text-stone-400 block mb-1">
-                  Coleção (opcional)
+                  Coleção
                 </label>
-                <div className="flex items-center gap-2">
-                  <Tag size={14} className="text-stone-300" />
+                <div className="flex items-center gap-1.5">
+                  <Tag size={14} className="text-stone-300 flex-shrink-0" />
                   <input
-                    className="w-full bg-transparent outline-none font-semibold text-sm placeholder:text-stone-300"
+                    className="w-full min-w-0 bg-transparent outline-none font-semibold text-sm placeholder:text-stone-300"
                     value={formData.category}
                     onChange={(e) => setFormData({ ...formData, category: e.target.value })}
                     placeholder="Ex: Ficção, Saga..."
@@ -347,16 +358,31 @@ export default function BookUpload({
                   Ordem (#)
                 </label>
                 <div className="flex items-center gap-1">
-                  <Hash size={13} className="text-stone-300" />
+                  <Hash size={13} className="text-stone-300 flex-shrink-0" />
                   <input
                     type="number"
                     min={1}
-                    className="w-full bg-transparent outline-none font-bold text-sm placeholder:text-stone-300"
+                    className="w-full min-w-0 bg-transparent outline-none font-bold text-sm placeholder:text-stone-300"
                     value={formData.seriesOrder}
                     onChange={(e) => setFormData({ ...formData, seriesOrder: e.target.value })}
                     placeholder="1, 2..."
                   />
                 </div>
+              </div>
+              <div>
+                <label className="text-[9px] font-bold uppercase tracking-[0.2em] text-stone-400 block mb-1">
+                  Páginas
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  className="w-full min-w-0 bg-transparent outline-none font-bold text-sm placeholder:text-stone-300"
+                  value={formData.pages || ''}
+                  onChange={(e) =>
+                    setFormData({ ...formData, pages: Math.max(0, Number(e.target.value) || 0) })
+                  }
+                  placeholder="Opcional"
+                />
               </div>
             </div>
             <div className="flex flex-wrap gap-1.5 mt-2">
@@ -380,7 +406,7 @@ export default function BookUpload({
           {/* ARQUIVO PDF / EPUB */}
           <div className="bg-stone-50 rounded-xl p-4 border border-stone-100">
             <label className="text-[9px] font-bold uppercase tracking-[0.2em] text-stone-400 mb-2.5 block">
-              Arquivo Digital
+              Arquivo Digital (opcional para livro físico)
             </label>
             <div className="relative flex items-center gap-3 bg-white p-3 rounded-lg border border-stone-100 group">
               <FileText size={18} className="text-stone-300 group-hover:text-stone-500 flex-shrink-0" />
@@ -391,7 +417,9 @@ export default function BookUpload({
                 onChange={(e) => setFile(e.target.files?.[0] || null)}
               />
             </div>
-            <p className="text-[9px] mt-2 text-stone-400 font-semibold">Aceita ePUB e PDF</p>
+            <p className="text-[9px] mt-2 text-stone-400 font-semibold">
+              Aceita ePUB e PDF · Deixe vazio se for livro físico
+            </p>
             {file && <p className="text-[10px] mt-1.5 font-bold text-[#1A1A1A] truncate">📎 {file.name}</p>}
           </div>
         </div>

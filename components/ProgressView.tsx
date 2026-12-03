@@ -1,20 +1,26 @@
 "use client";
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { User as SupabaseUser } from '@supabase/supabase-js';
 import { supabase } from '@/lib/supabaseClient';
 import type { Book } from '@/lib/types';
 import {
   BADGE_CATALOG,
+  BADGE_CATEGORY_LABELS,
+  getBadgeProgress,
   getLevelTitle,
   isStreakActiveForDate,
   updateWeeklyGoal,
   xpProgressInLevel,
+  type Badge,
+  type BadgeCategory,
+  type BadgeContext,
+  type BadgeTier,
   type UserStats,
 } from '@/lib/gamification';
 import { motion } from 'framer-motion';
 import {
-  Flame, Target, BookMarked, BookOpen, CheckCircle2, Lock, LogOut, User, Check, Share2
+  Flame, Target, BookMarked, BookOpen, CheckCircle2, Lock, LogOut, User, Check, Share2, Sparkles
 } from 'lucide-react';
 
 interface ProgressViewProps {
@@ -22,23 +28,49 @@ interface ProgressViewProps {
   books: Book[];
   stats: UserStats | null;
   unlockedBadgeIds: string[];
+  unlockedBadgeDates?: Record<string, string>;
+  badgeContext?: BadgeContext;
   onStatsUpdated: (stats: UserStats) => void;
   onOpenShare?: () => void;
+  onShareBadge?: (badge: Badge) => void;
 }
 
 const GOAL_PRESETS = [25, 50, 100, 200];
+
+const TIER_STYLES: Record<BadgeTier, { label: string; className: string }> = {
+  bronze: {
+    label: 'Bronze',
+    className: 'bg-amber-50 text-amber-700 border-amber-200/60',
+  },
+  prata: {
+    label: 'Prata',
+    className: 'bg-slate-100 text-slate-600 border-slate-200',
+  },
+  ouro: {
+    label: 'Ouro',
+    className: 'bg-yellow-50 text-yellow-700 border-yellow-300/70',
+  },
+  secreta: {
+    label: 'Secreta',
+    className: 'bg-stone-900 text-white border-stone-900',
+  },
+};
 
 export default function ProgressView({
   user,
   books,
   stats,
   unlockedBadgeIds,
+  unlockedBadgeDates = {},
+  badgeContext,
   onStatsUpdated,
   onOpenShare,
+  onShareBadge,
 }: ProgressViewProps) {
   const [goalDraft, setGoalDraft] = useState<string | null>(null);
   const [savingGoal, setSavingGoal] = useState(false);
   const [goalSaved, setGoalSaved] = useState(false);
+  const [badgeFilter, setBadgeFilter] = useState<'all' | 'unlocked' | BadgeCategory>('all');
   const goalInput = goalDraft ?? String(stats?.weekly_goal ?? 50);
 
   const level = stats?.level ?? 1;
@@ -55,6 +87,51 @@ export default function ProgressView({
   const weeklyPercent = Math.min(100, Math.round((weeklyPages / weeklyGoal) * 100));
 
   const finishedCount = books.filter((b) => b.status === 'finalizado').length;
+
+  const effectiveCtx: BadgeContext = useMemo(
+    () =>
+      badgeContext ?? {
+        totalBooks: books.length,
+        finishedBooks: finishedCount,
+        physicalBooks: books.filter((b) => !b.pdf_url).length,
+        completedCollections: 0,
+        highlightsCount: 0,
+        bookmarksCount: 0,
+        secretFlags: {},
+        dailyActivePages: 0,
+      },
+    [badgeContext, books, finishedCount]
+  );
+
+  const nextClosestBadge = useMemo(() => {
+    let best: { badge: Badge; percent: number; label: string } | null = null;
+    for (const badge of BADGE_CATALOG) {
+      if (badge.secret || unlockedBadgeIds.includes(badge.id)) continue;
+      const prog = getBadgeProgress(badge, stats, effectiveCtx);
+      if (!prog || prog.current <= 0) continue;
+      if (!best || prog.percent > best.percent) {
+        best = { badge, percent: prog.percent, label: prog.label };
+      }
+    }
+    return best;
+  }, [unlockedBadgeIds, stats, effectiveCtx]);
+
+  const filteredBadges = useMemo(() => {
+    const list = BADGE_CATALOG.filter((badge) => {
+      if (badgeFilter === 'all') return true;
+      if (badgeFilter === 'unlocked') return unlockedBadgeIds.includes(badge.id);
+      return badge.category === badgeFilter;
+    });
+    return [...list].sort((a, b) => {
+      const aUnlocked = unlockedBadgeIds.includes(a.id) ? 0 : 1;
+      const bUnlocked = unlockedBadgeIds.includes(b.id) ? 0 : 1;
+      return aUnlocked - bUnlocked;
+    });
+  }, [badgeFilter, unlockedBadgeIds]);
+
+  const badgesCompletionPct = Math.round(
+    (unlockedBadgeIds.length / BADGE_CATALOG.length) * 100
+  );
 
   const ringRadius = 38;
   const ringCircumference = 2 * Math.PI * ringRadius;
@@ -297,50 +374,205 @@ export default function ProgressView({
         </section>
 
         {/* ── CONQUISTAS ── */}
-        <section>
-          <div className="flex items-center justify-between mb-3">
-            <h2
-              className="text-xl text-[#1A1A1A]"
-              style={{ fontFamily: 'var(--font-serif)' }}
-            >
-              Conquistas
-            </h2>
-            <span className="text-[10px] font-black uppercase tracking-widest text-stone-400">
+        <section className="space-y-4">
+          <div className="flex items-end justify-between">
+            <div>
+              <h2
+                className="text-xl text-[#1A1A1A]"
+                style={{ fontFamily: 'var(--font-serif)' }}
+              >
+                Conquistas
+              </h2>
+              <p className="text-[11px] text-stone-400">
+                {badgesCompletionPct}% do acervo de medalhas desbloqueado
+              </p>
+            </div>
+            <span className="text-[10px] font-black uppercase tracking-widest text-stone-500 bg-white border border-stone-100 px-2.5 py-1 rounded-full shadow-2xs">
               {unlockedBadgeIds.length} / {BADGE_CATALOG.length}
             </span>
           </div>
 
-          <div className="space-y-2.5">
-            {BADGE_CATALOG.map((badge) => {
-              const unlocked = unlockedBadgeIds.includes(badge.id);
-              return (
-                <div
-                  key={badge.id}
-                  className={`flex items-center gap-3.5 p-3.5 rounded-2xl border transition-all ${
-                    unlocked
-                      ? 'bg-white border-stone-100 shadow-sm'
-                      : 'bg-stone-100/50 border-stone-200/40'
-                  }`}
-                >
-                  <span className={`text-2xl ${unlocked ? '' : 'grayscale opacity-30'}`}>
-                    {badge.icon}
-                  </span>
-                  <div className="flex-1 min-w-0">
-                    <p className={`text-xs font-bold ${unlocked ? 'text-[#1A1A1A]' : 'text-stone-400'}`}>
-                      {badge.label}
+          <div className="w-full h-1.5 bg-stone-200/70 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-[#1A1A1A] rounded-full transition-all duration-700"
+              style={{ width: `${Math.max(badgesCompletionPct, 2)}%` }}
+            />
+          </div>
+
+          {/* Próxima conquista quase lá */}
+          {nextClosestBadge && (
+            <div className="bg-white rounded-2xl p-4 border border-amber-200/70 shadow-sm">
+              <div className="flex items-center justify-between mb-2">
+                <span className="inline-flex items-center gap-1 text-[9px] font-black uppercase tracking-widest text-amber-600">
+                  <Sparkles size={11} />
+                  Quase lá · Próxima Conquista
+                </span>
+                <span className="text-[10px] font-black text-amber-600">
+                  +{nextClosestBadge.badge.xpReward} XP
+                </span>
+              </div>
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-50 flex items-center justify-center text-xl flex-shrink-0">
+                  {nextClosestBadge.badge.icon}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-bold text-[#1A1A1A] truncate">
+                      {nextClosestBadge.badge.label}
                     </p>
-                    <p className="text-[11px] text-stone-400 truncate">{badge.description}</p>
+                    <span className="text-[10px] font-bold text-stone-400 flex-shrink-0">
+                      {nextClosestBadge.label}
+                    </span>
                   </div>
-                  <div className="flex-shrink-0">
-                    {unlocked ? (
-                      <span className="text-[10px] font-black text-amber-500">+{badge.xpReward} XP</span>
-                    ) : (
-                      <Lock size={13} className="text-stone-300" />
-                    )}
+                  <div className="w-full h-1.5 bg-stone-100 rounded-full overflow-hidden mt-1.5">
+                    <div
+                      className="h-full bg-amber-500 rounded-full transition-all duration-500"
+                      style={{ width: `${Math.max(nextClosestBadge.percent, 6)}%` }}
+                    />
                   </div>
                 </div>
-              );
-            })}
+              </div>
+            </div>
+          )}
+
+          {/* Filtros de conquistas */}
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+            {([
+              { id: 'all', label: 'Todas' },
+              { id: 'unlocked', label: `Desbloqueadas (${unlockedBadgeIds.length})` },
+              { id: 'leitura', label: BADGE_CATEGORY_LABELS.leitura },
+              { id: 'acervo', label: BADGE_CATEGORY_LABELS.acervo },
+              { id: 'constancia', label: BADGE_CATEGORY_LABELS.constancia },
+              { id: 'notas', label: BADGE_CATEGORY_LABELS.notas },
+              { id: 'secretas', label: BADGE_CATEGORY_LABELS.secretas },
+            ] as const).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setBadgeFilter(tab.id)}
+                className={`px-3 py-1.5 rounded-full text-[10px] font-bold whitespace-nowrap transition-colors ${
+                  badgeFilter === tab.id
+                    ? 'bg-[#1A1A1A] text-white'
+                    : 'bg-white border border-stone-200/70 text-stone-500 hover:text-[#1A1A1A]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="space-y-2.5">
+            {filteredBadges.length === 0 ? (
+              <div className="bg-white rounded-2xl p-6 text-center border border-stone-100 text-xs text-stone-400">
+                Nenhuma conquista neste filtro ainda.
+              </div>
+            ) : (
+              filteredBadges.map((badge) => {
+                const unlocked = unlockedBadgeIds.includes(badge.id);
+                const isHiddenSecret = Boolean(badge.secret && !unlocked);
+                const prog = !isHiddenSecret && !unlocked ? getBadgeProgress(badge, stats, effectiveCtx) : null;
+                const tierCfg = TIER_STYLES[badge.tier];
+                const rawDate = unlockedBadgeDates[badge.id];
+                const formattedDate = rawDate
+                  ? new Date(rawDate).toLocaleDateString('pt-BR', {
+                      day: '2-digit',
+                      month: '2-digit',
+                    })
+                  : null;
+
+                return (
+                  <div
+                    key={badge.id}
+                    className={`p-3.5 rounded-2xl border transition-all ${
+                      unlocked
+                        ? 'bg-white border-stone-100 shadow-sm'
+                        : isHiddenSecret
+                        ? 'bg-stone-100/80 border-dashed border-stone-300/70'
+                        : 'bg-stone-100/50 border-stone-200/40'
+                    }`}
+                  >
+                    <div className="flex items-start gap-3.5">
+                      <div
+                        className={`w-11 h-11 rounded-2xl flex items-center justify-center text-2xl flex-shrink-0 ${
+                          unlocked
+                            ? 'bg-stone-50 border border-stone-100'
+                            : 'bg-stone-200/50 grayscale opacity-40'
+                        }`}
+                      >
+                        {isHiddenSecret ? '🔒' : badge.icon}
+                      </div>
+
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <p
+                            className={`text-xs font-bold ${
+                              unlocked ? 'text-[#1A1A1A]' : 'text-stone-500'
+                            }`}
+                          >
+                            {isHiddenSecret ? 'Conquista Secreta' : badge.label}
+                          </p>
+                          <span
+                            className={`text-[8px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded-full border ${tierCfg.className}`}
+                          >
+                            {badge.seasonal ? 'Sazonal' : tierCfg.label}
+                          </span>
+                        </div>
+
+                        <p className="text-[11px] text-stone-400 mt-0.5">
+                          {isHiddenSecret
+                            ? badge.hint || 'Continue lendo no IBRead para descobrir.'
+                            : badge.description}
+                        </p>
+
+                        {prog && (
+                          <div className="mt-2.5 space-y-1">
+                            <div className="flex items-center justify-between text-[10px] font-bold text-stone-400">
+                              <span>{prog.label}</span>
+                              <span>{prog.percent}%</span>
+                            </div>
+                            <div className="w-full h-1.5 bg-stone-200/70 rounded-full overflow-hidden">
+                              <div
+                                className="h-full bg-[#1A1A1A]/75 rounded-full transition-all duration-500"
+                                style={{ width: `${prog.percent}%` }}
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        {unlocked && formattedDate && (
+                          <p className="text-[9px] font-semibold text-stone-400 mt-1.5">
+                            Desbloqueada em {formattedDate}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex flex-col items-end gap-1.5 flex-shrink-0">
+                        {unlocked ? (
+                          <>
+                            <span className="text-[10px] font-black text-amber-500">
+                              +{badge.xpReward} XP
+                            </span>
+                            {onShareBadge && (
+                              <button
+                                type="button"
+                                onClick={() => onShareBadge(badge)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-stone-100 hover:bg-[#1A1A1A] hover:text-white text-[#1A1A1A] text-[10px] font-bold transition-colors"
+                                title="Criar post social desta conquista"
+                              >
+                                <Share2 size={10} />
+                                Postar
+                              </button>
+                            )}
+                          </>
+                        ) : (
+                          <Lock size={13} className="text-stone-300 mt-1" />
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
           </div>
         </section>
       </div>

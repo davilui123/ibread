@@ -7,8 +7,10 @@ import {
   XP_PER_PAGE,
   awardReadingXp,
   ensureUserStats,
+  fetchAndBuildBadgeContext,
   getLocalDateString,
   recordDailyStreak,
+  recordReadingSessionSignals,
   syncUnlockedBadges,
 } from '@/lib/gamification';
 import {
@@ -433,22 +435,21 @@ function ReaderContent() {
 
   const checkBadgesInReader = useCallback(
     async (uid: string) => {
-      const [stats, badgeRes, booksCountRes] = await Promise.all([
+      const [stats, badgeRes, badgeCtx] = await Promise.all([
         ensureUserStats(supabase, uid),
         supabase.from('user_badges').select('badge_id').eq('user_id', uid),
-        supabase.from('books').select('id', { count: 'exact', head: true }).eq('user_id', uid),
+        fetchAndBuildBadgeContext(supabase, uid),
       ]);
 
       if (!stats) return;
       const unlockedIds = badgeRes.data?.map((b: { badge_id: string }) => b.badge_id) ?? [];
-      const totalBooks = booksCountRes.count ?? 1;
 
       const { newlyUnlocked } = await syncUnlockedBadges(
         supabase,
         uid,
         stats,
         unlockedIds,
-        totalBooks
+        badgeCtx
       );
 
       if (newlyUnlocked.length > 0) {
@@ -483,6 +484,9 @@ function ReaderContent() {
     const amount = pendingXpRef.current;
     if (amount === 0 || !userId) return;
     pendingXpRef.current = 0;
+
+    const pagesTurned = Math.max(1, Math.floor(amount / XP_PER_PAGE));
+    recordReadingSessionSignals(userId, pagesTurned);
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       await enqueueOfflineAction({ type: 'xp', userId, amount });
@@ -1008,6 +1012,7 @@ function ReaderContent() {
     if (!error && data) {
       setBookmarks((prev) => [data as BookBookmark, ...prev]);
       showToast('🔖', 'Página marcada!', `Página ${currentPage}`);
+      await checkBadgesInReader(userId);
     }
   };
 
@@ -1088,6 +1093,7 @@ function ReaderContent() {
       setNoteMode(false);
       setNoteInput('');
       showToast('✨', noteText ? 'Nota salva!' : 'Trecho destacado!', `Página ${currentPage}`);
+      await checkBadgesInReader(userId);
     }
   };
 

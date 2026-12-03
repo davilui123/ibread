@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import { supabase } from '@/lib/supabaseClient';
 import {
+  computeBadgeContext,
   ensureUserStats,
   syncUnlockedBadges,
   type Badge,
@@ -37,6 +38,11 @@ export default function Home() {
   const [books, setBooks] = useState<Book[]>([]);
   const [stats, setStats] = useState<UserStats | null>(null);
   const [unlockedBadgeIds, setUnlockedBadgeIds] = useState<string[]>([]);
+  const [unlockedBadgeDates, setUnlockedBadgeDates] = useState<Record<string, string>>({});
+  const [noteCounts, setNoteCounts] = useState<{ highlightsCount: number; bookmarksCount: number }>({
+    highlightsCount: 0,
+    bookmarksCount: 0,
+  });
   const [dataLoading, setDataLoading] = useState(false);
   const [statsLoaded, setStatsLoaded] = useState(false);
   const [isUploadOpen, setIsUploadOpen] = useState(false);
@@ -46,6 +52,7 @@ export default function Home() {
   const [shareState, setShareState] = useState<{
     book: Book | null;
     moment: SocialMomentId;
+    badge?: Badge | null;
   } | null>(null);
 
   const checkingBadgesRef = useRef(false);
@@ -136,21 +143,39 @@ export default function Home() {
 
       await flushOfflineQueue(supabase, uid);
 
-      const [booksRes, loadedStats, badgeRes] = await Promise.all([
+      const [booksRes, loadedStats, badgeRes, hlRes, bmRes] = await Promise.all([
         supabase
           .from('books')
           .select('*')
           .eq('user_id', uid)
           .order('updated_at', { ascending: false }),
         ensureUserStats(supabase, uid),
-        supabase.from('user_badges').select('badge_id').eq('user_id', uid),
+        supabase.from('user_badges').select('badge_id, unlocked_at').eq('user_id', uid),
+        supabase
+          .from('book_highlights')
+          .select('id', { count: 'exact', head: true })
+          .eq('user_id', uid),
+        supabase
+          .from('book_bookmarks')
+          .select('id', { count: 'exact', head: true })
+          .eq('user_id', uid),
       ]);
 
       const nextBooks = !booksRes.error ? ((booksRes.data as Book[]) || []) : [];
-      const nextBadges = badgeRes.data?.map((b: { badge_id: string }) => b.badge_id) ?? [];
+      const badgeRows = (badgeRes.data as { badge_id: string; unlocked_at?: string | null }[] | null) ?? [];
+      const nextBadges = badgeRows.map((b) => b.badge_id);
+      const nextDates: Record<string, string> = {};
+      for (const row of badgeRows) {
+        if (row.unlocked_at) nextDates[row.badge_id] = row.unlocked_at;
+      }
 
       setBooks(nextBooks);
       setUnlockedBadgeIds(nextBadges);
+      setUnlockedBadgeDates(nextDates);
+      setNoteCounts({
+        highlightsCount: hlRes.count ?? 0,
+        bookmarksCount: bmRes.count ?? 0,
+      });
       if (loadedStats) setStats(loadedStats);
       setStatsLoaded(true);
 
@@ -184,6 +209,11 @@ export default function Home() {
     }
   }, [user?.id, loadUserData]);
 
+  const badgeContext = useMemo(
+    () => computeBadgeContext(books, noteCounts, user?.id || ''),
+    [books, noteCounts, user?.id]
+  );
+
   // Verifica conquistas após stats + badges iniciais carregarem (apenas quando online)
   useEffect(() => {
     if (isOffline || !user?.id || !statsLoaded || !stats || checkingBadgesRef.current) return;
@@ -197,11 +227,19 @@ export default function Home() {
           user.id,
           stats,
           unlockedBadgeIds,
-          books.length
+          badgeContext
         );
         if (cancelled) return;
         if (result.newlyUnlocked.length > 0) {
+          const nowIso = new Date().toISOString();
           setUnlockedBadgeIds(result.updatedBadgeIds);
+          setUnlockedBadgeDates((prev) => {
+            const next = { ...prev };
+            for (const b of result.newlyUnlocked) {
+              if (!next[b.id]) next[b.id] = nowIso;
+            }
+            return next;
+          });
           setStats(result.updatedStats);
           setNewBadge(result.newlyUnlocked[0]);
           setTimeout(() => setNewBadge(null), 3500);
@@ -215,7 +253,7 @@ export default function Home() {
     return () => {
       cancelled = true;
     };
-  }, [isOffline, user?.id, statsLoaded, stats, unlockedBadgeIds, books.length]);
+  }, [isOffline, user?.id, statsLoaded, stats, unlockedBadgeIds, badgeContext]);
 
   const existingCollections = useMemo(() => {
     const set = new Set<string>();
@@ -295,9 +333,14 @@ export default function Home() {
               books={books}
               stats={stats}
               unlockedBadgeIds={unlockedBadgeIds}
+              unlockedBadgeDates={unlockedBadgeDates}
+              badgeContext={badgeContext}
               onStatsUpdated={setStats}
               onOpenShare={() =>
                 setShareState({ book: books[0] || null, moment: 'streak_habit' })
+              }
+              onShareBadge={(badge) =>
+                setShareState({ book: books[0] || null, moment: 'achievement', badge })
               }
             />
           )}
@@ -337,6 +380,8 @@ export default function Home() {
         books={books}
         streakCount={stats?.streak_count ?? 0}
         initialMoment={shareState?.moment ?? 'pages_milestone'}
+        unlockedBadgeIds={unlockedBadgeIds}
+        initialBadge={shareState?.badge ?? null}
       />
 
       {/* ── TOAST DE CONQUISTA ── */}

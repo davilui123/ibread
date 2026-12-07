@@ -24,6 +24,7 @@ import type { Book } from '@/lib/types';
 import AuthScreen from '@/components/AuthScreen';
 import HomeView from '@/components/HomeView';
 import LibraryView from '@/components/LibraryView';
+import NewsView from '@/components/NewsView';
 import NotesView from '@/components/NotesView';
 import ProgressView from '@/components/ProgressView';
 import ProfileDrawer from '@/components/ProfileDrawer';
@@ -31,9 +32,17 @@ import BookUpload from '@/components/BookUpload';
 import SocialShareModal, { type SocialMomentId } from '@/components/SocialShareModal';
 import { BadgeEmblem } from '@/components/LiteraryIcons';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Home as HomeIcon, Library, Highlighter, Target, Loader2, WifiOff } from 'lucide-react';
+import {
+  Home as HomeIcon,
+  Library,
+  Newspaper,
+  Highlighter,
+  Target,
+  Loader2,
+  WifiOff,
+} from 'lucide-react';
 
-type MainTab = 'home' | 'library' | 'notes' | 'progress';
+type MainTab = 'home' | 'library' | 'news' | 'notes' | 'progress';
 
 export default function Home() {
   const [user, setUser] = useState<User | null>(null);
@@ -353,6 +362,10 @@ export default function Home() {
             />
           )}
 
+          {activeTab === 'news' && (
+            <NewsView userId={user.id} />
+          )}
+
           {activeTab === 'notes' && (
             <NotesView userId={user.id} books={books} />
           )}
@@ -441,14 +454,15 @@ export default function Home() {
         )}
       </AnimatePresence>
 
-      {/* ── BARRA INFERIOR FLUTUANTE (4 ABAS ESTILO APPLE BOOKS) ── */}
+      {/* ── BARRA INFERIOR FLUTUANTE (5 ABAS) ── */}
       <nav
         aria-label="Navegação principal"
-        className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[100] bg-white/90 backdrop-blur-xl border border-stone-200/70 shadow-[0_16px_40px_rgba(0,0,0,0.10)] rounded-full p-1.5 flex items-center gap-1 max-w-[calc(100%-2rem)]"
+        className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[100] bg-white/90 backdrop-blur-xl border border-stone-200/70 shadow-[0_16px_40px_rgba(0,0,0,0.10)] rounded-full p-1.5 flex items-center gap-0.5 w-[calc(100%-1.5rem)] max-w-md"
       >
         {([
           { id: 'home', label: 'Início', icon: HomeIcon },
           { id: 'library', label: 'Biblioteca', icon: Library },
+          { id: 'news', label: 'Notícias', icon: Newspaper },
           { id: 'notes', label: 'Notas', icon: Highlighter },
           { id: 'progress', label: 'Progresso', icon: Target },
         ] as const).map((tab) => {
@@ -458,7 +472,7 @@ export default function Home() {
             <button
               key={tab.id}
               onClick={() => setActiveTab(tab.id)}
-              className={`relative px-4 py-2 rounded-full flex flex-col items-center justify-center gap-0.5 transition-all min-w-[72px] ${
+              className={`relative flex-1 min-w-0 px-1.5 py-2 rounded-full flex flex-col items-center justify-center gap-0.5 transition-all ${
                 active ? 'text-[#1A1A1A]' : 'text-stone-400 hover:text-stone-600'
               }`}
             >

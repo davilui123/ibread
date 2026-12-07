@@ -256,8 +256,6 @@ export default function LibraryView({
           <div className="grid grid-cols-2 gap-x-5 gap-y-7 mt-2">
             {filteredBooks.map((book) => {
               const pct = getBookProgressPercent(book);
-              const isPdf = book.pdf_url?.toLowerCase().endsWith('.pdf');
-              const formatLabel = !book.pdf_url ? 'FÍSICO' : isPdf ? 'PDF' : 'ePUB';
               return (
                 <div key={book.id} className="relative group">
                   <Link href={`/reader/${book.id}`} className="flex flex-col">
@@ -275,17 +273,6 @@ export default function LibraryView({
                         <BookMarked size={28} className="text-stone-300" />
                       )}
 
-                      <div className="absolute top-2 left-2 flex items-center gap-1">
-                        <span className="text-[8px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-black/65 text-white backdrop-blur-sm">
-                          {formatLabel}
-                        </span>
-                        {book.series_order != null && (
-                          <span className="text-[9px] font-black px-2 py-0.5 rounded-full bg-white/95 text-[#1A1A1A] shadow-sm">
-                            #{book.series_order}
-                          </span>
-                        )}
-                      </div>
-
                       {offlineBookIds.includes(book.id) && (
                         <span
                           className="absolute bottom-2.5 right-2 text-[8px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-600/90 text-white backdrop-blur-sm"
@@ -300,16 +287,23 @@ export default function LibraryView({
                       </div>
                     </motion.div>
 
-                    <h3 className="text-xs font-bold leading-tight truncate px-0.5">
-                      {book.title}
-                    </h3>
+                    <div className="flex items-baseline justify-between gap-1.5 px-0.5">
+                      <h3 className="text-xs font-bold leading-tight truncate min-w-0">
+                        {book.title}
+                      </h3>
+                      {book.series_order != null && (
+                        <span className="text-[10px] font-black text-stone-400 flex-shrink-0 tabular-nums">
+                          #{book.series_order}
+                        </span>
+                      )}
+                    </div>
                     <p className="text-[10px] text-stone-400 truncate px-0.5 mt-0.5">
                       {book.author}
                     </p>
                     <div className="flex items-center justify-between px-0.5 mt-1">
                       <span className="text-[10px] font-bold text-stone-400">{pct}%</span>
                       {book.category && (
-                        <span className="text-[9px] font-semibold text-stone-400 bg-stone-200/60 px-2 py-0.5 rounded-full truncate max-w-[90px]">
+                        <span className="text-[9px] font-semibold text-stone-400 bg-stone-200/60 px-2 py-0.5 rounded-full truncate max-w-[96px]">
                           {book.category}
                         </span>
                       )}
@@ -317,6 +311,7 @@ export default function LibraryView({
                   </Link>
 
                   <button
+                    type="button"
                     onClick={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
@@ -325,10 +320,12 @@ export default function LibraryView({
                       setSavedFeedback(false);
                       setMenuBook(book);
                     }}
-                    className="absolute top-2 right-2 w-7 h-7 rounded-full bg-white/90 backdrop-blur-sm text-stone-600 shadow-md flex items-center justify-center hover:bg-white transition-colors"
+                    className="absolute top-1.5 right-1.5 p-1 group/btn"
                     aria-label={`Opções de ${book.title}`}
                   >
-                    <MoreHorizontal size={14} />
+                    <span className="w-6 h-6 rounded-full bg-black/20 text-white/75 backdrop-blur-xs opacity-55 group-hover:opacity-90 group-hover/btn:opacity-100 group-hover/btn:bg-black/65 group-active/btn:opacity-100 group-active/btn:bg-black/80 group-active/btn:scale-95 transition-all flex items-center justify-center">
+                      <MoreHorizontal size={12} />
+                    </span>
                   </button>
                 </div>
               );

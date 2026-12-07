@@ -24,6 +24,7 @@ import {
 } from '@/lib/types';
 import { playAchievementSparkle } from '@/lib/sounds';
 import SocialShareModal from '@/components/SocialShareModal';
+import { BadgeEmblem } from '@/components/LiteraryIcons';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   ArrowLeft,
@@ -655,7 +656,12 @@ export default function BookReviewPage() {
           >
             {unlockedBadgeToast ? (
               <>
-                <span className="text-xl">{unlockedBadgeToast.icon}</span>
+                <BadgeEmblem
+                  badgeId={unlockedBadgeToast.id}
+                  tier={unlockedBadgeToast.tier}
+                  unlocked
+                  size={34}
+                />
                 <div>
                   <p className="text-[9px] font-black uppercase tracking-widest text-amber-400">
                     Conquista Desbloqueada +{unlockedBadgeToast.xpReward} XP

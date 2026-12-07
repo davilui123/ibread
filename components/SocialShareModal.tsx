@@ -18,6 +18,7 @@ import {
   type BookReviewData,
 } from '@/lib/types';
 import { motion, AnimatePresence } from 'framer-motion';
+import { BadgeEmblem } from '@/components/LiteraryIcons';
 import {
   X, Download, Share2, Star, Sparkles, Loader2
 } from 'lucide-react';
@@ -47,19 +48,19 @@ interface MomentOption {
 }
 
 const MOMENTS: MomentOption[] = [
-  { id: 'finish_recap', label: 'Resumo ★', tag: 'Pós-leitura' },
+  { id: 'finish_recap', label: 'Resumo', tag: 'Pós-leitura' },
   { id: 'started', label: 'Comecei', tag: 'Nova jornada' },
   { id: 'pages_milestone', label: 'Já li X págs', tag: 'Marco de leitura' },
   { id: 'progress_pct', label: 'Estou em X%', tag: 'Em andamento' },
   { id: 'halfway', label: 'Metade (50%)', tag: 'Ponto de virada' },
   { id: 'final_stretch', label: 'Reta Final', tag: 'Quase lá' },
   { id: 'finished', label: 'Terminei!', tag: 'Concluído' },
-  { id: 'star_review', label: 'Review ★', tag: 'Minha avaliação' },
+  { id: 'star_review', label: 'Review', tag: 'Minha avaliação' },
   { id: 'favorite_quote', label: 'Trecho', tag: 'Citação favorita' },
-  { id: 'streak_habit', label: 'Streak 🔥', tag: 'Consistência' },
+  { id: 'streak_habit', label: 'Streak', tag: 'Consistência' },
   { id: 'night_session', label: 'Sessão Noite', tag: 'Leitura noturna' },
-  { id: 'achievement', label: 'Conquista 🏅', tag: 'Medalha IBRead' },
-  { id: 'wrapped', label: 'Wrapped ✨', tag: 'Retrospectiva' },
+  { id: 'achievement', label: 'Conquista', tag: 'Emblema IBRead' },
+  { id: 'wrapped', label: 'Wrapped', tag: 'Retrospectiva' },
 ];
 
 const PALETTES: Record<
@@ -116,6 +117,7 @@ interface SocialShareModalProps {
   userId?: string | null;
   reviewOverride?: BookReviewData | null;
   onShared?: () => void;
+  inline?: boolean;
 }
 
 function drawRoundedRect(
@@ -176,11 +178,19 @@ function wrapText(
 }
 
 export default function SocialShareModal(props: SocialShareModalProps) {
+  if (props.inline) {
+    return (
+      <SocialShareModalInner
+        key={`${props.book?.id || 'none'}-${props.initialMoment || 'pages_milestone'}-${props.initialBadge?.id || 'nobadge'}-${props.wrappedSummary?.period || 'y'}`}
+        {...props}
+      />
+    );
+  }
   return (
     <AnimatePresence>
       {props.isOpen && (
         <SocialShareModalInner
-          key={`${props.book?.id || 'none'}-${props.initialMoment || 'pages_milestone'}-${props.initialBadge?.id || 'nobadge'}`}
+          key={`${props.book?.id || 'none'}-${props.initialMoment || 'pages_milestone'}-${props.initialBadge?.id || 'nobadge'}-${props.wrappedSummary?.period || 'y'}`}
           {...props}
         />
       )}
@@ -200,6 +210,7 @@ function SocialShareModalInner({
   userId = null,
   reviewOverride = null,
   onShared,
+  inline = false,
 }: SocialShareModalProps) {
   const unlockedBadgesList = BADGE_CATALOG.filter((b) => unlockedBadgeIds.includes(b.id));
   const selectableBadges =
@@ -481,35 +492,79 @@ function SocialShareModalInner({
         ctx.textBaseline = 'middle';
         ctx.fillText(badgeTag, W / 2, badgeY + 28);
 
-        // Medalhão central
-        const medalR = format === 'story' ? 156 : 122;
-        const medalCY = badgeY + (format === 'story' ? 300 : 230);
+        // Selo geométrico editorial prateado/metálico (sem emojis)
+        const medalR = format === 'story' ? 148 : 118;
+        const medalCY = badgeY + (format === 'story' ? 290 : 222);
         const tierRingColor =
           activeBadge.tier === 'ouro'
-            ? '#F59E0B'
+            ? '#D97706'
             : activeBadge.tier === 'prata'
             ? '#94A3B8'
             : activeBadge.tier === 'secreta'
-            ? '#F59E0B'
-            : '#D97706';
+            ? '#64748B'
+            : '#B45309';
 
         ctx.save();
+        // Anel externo pontilhado sutil
         ctx.beginPath();
-        ctx.arc(W / 2, medalCY, medalR + 18, 0, Math.PI * 2);
+        ctx.arc(W / 2, medalCY, medalR + 22, 0, Math.PI * 2);
         ctx.strokeStyle = tierRingColor;
+        ctx.lineWidth = 3;
+        ctx.setLineDash([8, 8]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Disco metálico central
+        const discGrad = ctx.createLinearGradient(
+          W / 2 - medalR,
+          medalCY - medalR,
+          W / 2 + medalR,
+          medalCY + medalR
+        );
+        if (activeBadge.tier === 'secreta') {
+          discGrad.addColorStop(0, '#27272A');
+          discGrad.addColorStop(1, '#09090B');
+        } else if (activeBadge.tier === 'ouro') {
+          discGrad.addColorStop(0, '#FEF9C3');
+          discGrad.addColorStop(1, '#FDE68A');
+        } else if (activeBadge.tier === 'bronze') {
+          discGrad.addColorStop(0, '#FFF7ED');
+          discGrad.addColorStop(1, '#FED7AA');
+        } else {
+          discGrad.addColorStop(0, '#F8FAFC');
+          discGrad.addColorStop(1, '#CBD5E1');
+        }
+        ctx.beginPath();
+        ctx.arc(W / 2, medalCY, medalR, 0, Math.PI * 2);
+        ctx.fillStyle = discGrad;
+        ctx.fill();
+        ctx.strokeStyle = tierRingColor;
+        ctx.lineWidth = 4;
+        ctx.stroke();
+
+        // Estrela-bússola editorial minimalista (ex-libris IBRead)
+        const emblemInk = activeBadge.tier === 'secreta' ? '#E4E4E7' : '#1E293B';
+        const rOut = medalR * 0.56;
+        const rIn = medalR * 0.2;
+        ctx.beginPath();
+        for (let i = 0; i < 8; i++) {
+          const angle = (i * Math.PI) / 4 - Math.PI / 2;
+          const r = i % 2 === 0 ? rOut : rIn;
+          const px = W / 2 + Math.cos(angle) * r;
+          const py = medalCY + Math.sin(angle) * r;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.strokeStyle = emblemInk;
         ctx.lineWidth = 5;
         ctx.stroke();
 
         ctx.beginPath();
-        ctx.arc(W / 2, medalCY, medalR, 0, Math.PI * 2);
-        ctx.fillStyle = pal.track;
+        ctx.arc(W / 2, medalCY, medalR * 0.14, 0, Math.PI * 2);
+        ctx.fillStyle = emblemInk;
         ctx.fill();
         ctx.restore();
-
-        ctx.font = `${format === 'story' ? 132 : 104}px ${sansFont}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(activeBadge.icon, W / 2, medalCY + 6);
 
         let cursorY = medalCY + medalR + (format === 'story' ? 110 : 80);
         ctx.fillStyle = pal.muted;
@@ -1013,40 +1068,37 @@ function SocialShareModalInner({
     await handleDownload();
   };
 
-  return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      onClick={onClose}
-      className="fixed inset-0 bg-black/45 backdrop-blur-xs z-[130] flex items-center justify-center p-4"
+  const studioCard = (
+    <div
+      onClick={(e) => e.stopPropagation()}
+      className={
+        inline
+          ? 'bg-white rounded-3xl shadow-[0_14px_35px_rgba(0,0,0,0.04)] border border-stone-100 w-full p-5 text-[#1A1A1A]'
+          : 'bg-white rounded-3xl shadow-2xl border border-stone-100 w-full max-w-lg max-h-[92vh] overflow-y-auto p-6 text-[#1A1A1A]'
+      }
     >
-          <motion.div
-            initial={{ y: 24, opacity: 0 }}
-            animate={{ y: 0, opacity: 1 }}
-            exit={{ y: 24, opacity: 0 }}
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-3xl shadow-2xl border border-stone-100 w-full max-w-lg max-h-[92vh] overflow-y-auto p-6 text-[#1A1A1A]"
+      {/* Header */}
+      <div className="flex items-center justify-between mb-4">
+        <div className="flex items-center gap-2">
+          <Sparkles size={16} className="text-amber-500" />
+          <div>
+            <p className="text-[9px] font-black uppercase tracking-[0.2em] text-stone-400">
+              Estúdio Social
+            </p>
+            <h2 className="text-base font-bold leading-tight">Criar Post do IBRead</h2>
+          </div>
+        </div>
+        {!inline && (
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 rounded-full bg-stone-50 text-stone-400 hover:text-[#1A1A1A]"
+            aria-label="Fechar"
           >
-            {/* Header */}
-            <div className="flex items-center justify-between mb-4">
-              <div className="flex items-center gap-2">
-                <Sparkles size={16} className="text-amber-500" />
-                <div>
-                  <p className="text-[9px] font-black uppercase tracking-[0.2em] text-stone-400">
-                    Social Media
-                  </p>
-                  <h2 className="text-base font-bold leading-tight">Criar Post do IBRead</h2>
-                </div>
-              </div>
-              <button
-                onClick={onClose}
-                className="p-2 rounded-full bg-stone-50 text-stone-400 hover:text-[#1A1A1A]"
-                aria-label="Fechar"
-              >
-                <X size={16} />
-              </button>
-            </div>
+            <X size={16} />
+          </button>
+        )}
+      </div>
 
             {!activeBook && moment !== 'achievement' && moment !== 'wrapped' ? (
               <p className="text-xs text-stone-400 py-10 text-center">
@@ -1105,7 +1157,7 @@ function SocialShareModalInner({
                             : 'bg-stone-50 text-stone-600 border-stone-200/70 hover:bg-stone-100'
                         }`}
                       >
-                        <span>{b.icon}</span>
+                        <BadgeEmblem badgeId={b.id} tier={b.tier} unlocked size={20} />
                         <span>{b.label}</span>
                       </button>
                     ))}
@@ -1263,6 +1315,28 @@ function SocialShareModalInner({
                 </div>
               </div>
             )}
+    </div>
+  );
+
+  if (inline) {
+    return studioCard;
+  }
+
+  return (
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      onClick={onClose}
+      className="fixed inset-0 bg-black/45 backdrop-blur-xs z-[130] flex items-center justify-center p-4"
+    >
+      <motion.div
+        initial={{ y: 24, opacity: 0 }}
+        animate={{ y: 0, opacity: 1 }}
+        exit={{ y: 24, opacity: 0 }}
+        className="w-full max-w-lg"
+      >
+        {studioCard}
       </motion.div>
     </motion.div>
   );

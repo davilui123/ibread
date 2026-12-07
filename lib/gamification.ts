@@ -771,20 +771,35 @@ export const xpProgressInLevel = (xp: number, level: number) => {
 };
 
 const LEVEL_TITLES: Record<number, string> = {
-  1: 'Iniciante',
+  1: 'Novato',
   2: 'Aprendiz',
   3: 'Leitor',
   4: 'Curioso',
   5: 'Estudioso',
   6: 'Voraz',
   7: 'Erudito',
-  8: 'Sábio',
-  9: 'Mestre',
-  10: 'Lendário',
+  8: 'Artífice',
+  9: 'Bibliófilo',
+  10: 'Sábio',
+  11: 'Cronista',
+  12: 'Guardião',
+  13: 'Aedo',
+  14: 'Escolar',
+  15: 'Arquivista',
+  16: 'Polímata',
+  17: 'Oráculo',
+  18: 'Escriba',
+  19: 'Alquimista',
+  20: 'Mestre',
+  21: 'Vidente',
+  22: 'Lendário',
+  23: 'Soberano',
+  24: 'Eterno',
+  25: 'Imortal',
 };
 
 export const getLevelTitle = (level: number): string =>
-  LEVEL_TITLES[Math.min(level, 10)] ?? 'Lendário';
+  LEVEL_TITLES[Math.max(1, Math.min(level, 25))] ?? 'Imortal';
 
 // ─── Operações no Supabase ────────────────────────────────────────────────────
 

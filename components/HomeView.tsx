@@ -5,7 +5,16 @@ import { getBookProgressPercent, type Book } from '@/lib/types';
 import { isStreakActiveForDate, type UserStats } from '@/lib/gamification';
 import { motion } from 'framer-motion';
 import {
-  Play, BookMarked, Flame, User, ChevronRight, Plus, CheckCircle2, BookOpen, Share2
+  Play,
+  BookMarked,
+  Flame,
+  User,
+  ChevronRight,
+  Plus,
+  CheckCircle2,
+  BookOpen,
+  Share2,
+  Check,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -14,6 +23,7 @@ interface HomeViewProps {
   books: Book[];
   stats: UserStats | null;
   onOpenProgress: () => void;
+  onOpenProfile: () => void;
   onOpenLibrary: () => void;
   onOpenUpload: () => void;
   onShareBook: (book: Book) => void;
@@ -24,6 +34,7 @@ export default function HomeView({
   books,
   stats,
   onOpenProgress,
+  onOpenProfile,
   onOpenLibrary,
   onOpenUpload,
   onShareBook,
@@ -35,8 +46,8 @@ export default function HomeView({
     stats && isStreakActiveForDate(stats.last_read_date) ? (stats.streak_count ?? 0) : 0;
   const goalAchieved = weeklyPages >= weeklyGoal;
 
-  // Anel de progresso estilo Apple Books
-  const ringRadius = 14;
+  // Anel de progresso estilo Apple Books (espaçoso para não encostar no número)
+  const ringRadius = 16;
   const ringCircumference = 2 * Math.PI * ringRadius;
   const ringDashOffset = ringCircumference * (1 - weeklyPercent / 100);
 
@@ -95,39 +106,45 @@ export default function HomeView({
             {/* Anel de Progresso */}
             <button
               onClick={onOpenProgress}
-              className="relative w-9 h-9 rounded-full bg-white border border-stone-100 shadow-sm flex items-center justify-center"
+              className="relative w-10 h-10 rounded-full bg-white border border-stone-100 shadow-sm flex items-center justify-center"
               aria-label="Ver progresso semanal"
+              title={`Meta semanal: ${weeklyPercent}%`}
             >
-              <svg className="w-9 h-9 -rotate-90" viewBox="0 0 36 36">
+              <svg className="w-10 h-10 -rotate-90" viewBox="0 0 40 40">
                 <circle
-                  cx="18"
-                  cy="18"
+                  cx="20"
+                  cy="20"
                   r={ringRadius}
                   fill="none"
                   stroke="#E7E5E4"
-                  strokeWidth="2.5"
+                  strokeWidth="2.2"
                 />
                 <circle
-                  cx="18"
-                  cy="18"
+                  cx="20"
+                  cy="20"
                   r={ringRadius}
                   fill="none"
-                  stroke="#1A1A1A"
-                  strokeWidth="2.5"
+                  stroke={weeklyPercent >= 100 ? '#10B981' : '#1A1A1A'}
+                  strokeWidth="2.2"
                   strokeLinecap="round"
                   strokeDasharray={ringCircumference}
                   strokeDashoffset={ringDashOffset}
                 />
               </svg>
-              <span className="absolute text-[9px] font-black text-[#1A1A1A]">
-                {weeklyPercent}%
-              </span>
+              {weeklyPercent >= 100 ? (
+                <Check size={14} strokeWidth={2.75} className="absolute text-emerald-600" />
+              ) : (
+                <span className="absolute text-[9px] font-black text-[#1A1A1A] tabular-nums tracking-tighter">
+                  {weeklyPercent}%
+                </span>
+              )}
             </button>
 
             <button
-              onClick={onOpenProgress}
-              className="w-9 h-9 rounded-full bg-[#1A1A1A] text-white flex items-center justify-center shadow-md shadow-black/10"
+              onClick={onOpenProfile}
+              className="w-10 h-10 rounded-full bg-[#1A1A1A] text-white flex items-center justify-center shadow-md shadow-black/10"
               aria-label="Abrir perfil"
+              title="Perfil e Preferências"
             >
               <User size={15} />
             </button>

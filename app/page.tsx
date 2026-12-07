@@ -26,8 +26,10 @@ import HomeView from '@/components/HomeView';
 import LibraryView from '@/components/LibraryView';
 import NotesView from '@/components/NotesView';
 import ProgressView from '@/components/ProgressView';
+import ProfileDrawer from '@/components/ProfileDrawer';
 import BookUpload from '@/components/BookUpload';
 import SocialShareModal, { type SocialMomentId } from '@/components/SocialShareModal';
+import { BadgeEmblem } from '@/components/LiteraryIcons';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Home as HomeIcon, Library, Highlighter, Target, Loader2, WifiOff } from 'lucide-react';
 
@@ -41,7 +43,6 @@ export default function Home() {
   const [books, setBooks] = useState<Book[]>([]);
   const [stats, setStats] = useState<UserStats | null>(null);
   const [unlockedBadgeIds, setUnlockedBadgeIds] = useState<string[]>([]);
-  const [unlockedBadgeDates, setUnlockedBadgeDates] = useState<Record<string, string>>({});
   const [noteCounts, setNoteCounts] = useState<{
     highlightsCount: number;
     highlightsWithNotesCount: number;
@@ -54,6 +55,7 @@ export default function Home() {
   const [dataLoading, setDataLoading] = useState(false);
   const [statsLoaded, setStatsLoaded] = useState(false);
   const [isUploadOpen, setIsUploadOpen] = useState(false);
+  const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [newBadge, setNewBadge] = useState<Badge | null>(null);
   const [offlineIds, setOfflineIds] = useState<string[]>([]);
   const [isOffline, setIsOffline] = useState(false);
@@ -178,14 +180,9 @@ export default function Home() {
       const nextBooks = !booksRes.error ? ((booksRes.data as Book[]) || []) : [];
       const badgeRows = (badgeRes.data as { badge_id: string; unlocked_at?: string | null }[] | null) ?? [];
       const nextBadges = badgeRows.map((b) => b.badge_id);
-      const nextDates: Record<string, string> = {};
-      for (const row of badgeRows) {
-        if (row.unlocked_at) nextDates[row.badge_id] = row.unlocked_at;
-      }
 
       setBooks(nextBooks);
       setUnlockedBadgeIds(nextBadges);
-      setUnlockedBadgeDates(nextDates);
       setNoteCounts({
         highlightsCount: hlRes.count ?? 0,
         highlightsWithNotesCount: hlNotesRes.count ?? 0,
@@ -270,15 +267,7 @@ export default function Home() {
         );
         if (cancelled) return;
         if (result.newlyUnlocked.length > 0) {
-          const nowIso = new Date().toISOString();
           setUnlockedBadgeIds(result.updatedBadgeIds);
-          setUnlockedBadgeDates((prev) => {
-            const next = { ...prev };
-            for (const b of result.newlyUnlocked) {
-              if (!next[b.id]) next[b.id] = nowIso;
-            }
-            return next;
-          });
           setStats(result.updatedStats);
           playAchievementSparkle();
           setNewBadge(result.newlyUnlocked[0]);
@@ -336,6 +325,7 @@ export default function Home() {
               books={books}
               stats={stats}
               onOpenProgress={() => setActiveTab('progress')}
+              onOpenProfile={() => setIsProfileOpen(true)}
               onOpenLibrary={() => setActiveTab('library')}
               onOpenUpload={() => setIsUploadOpen(true)}
               onShareBook={(targetBook) =>
@@ -373,18 +363,9 @@ export default function Home() {
               books={books}
               stats={stats}
               unlockedBadgeIds={unlockedBadgeIds}
-              unlockedBadgeDates={unlockedBadgeDates}
               badgeContext={badgeContext}
               onStatsUpdated={setStats}
-              onOpenShare={() =>
-                setShareState({ book: books[0] || null, moment: 'streak_habit' })
-              }
-              onShareBadge={(badge) =>
-                setShareState({ book: books[0] || null, moment: 'achievement', badge })
-              }
-              onShareWrapped={(wrapped) =>
-                setShareState({ book: books[0] || null, moment: 'wrapped', wrapped })
-              }
+              onOpenProfile={() => setIsProfileOpen(true)}
             />
           )}
         </>
@@ -430,6 +411,14 @@ export default function Home() {
         onShared={() => setBadgeSignalTick((v) => v + 1)}
       />
 
+      {/* ── DRAWER DE PERFIL & PREFERÊNCIAS ── */}
+      <ProfileDrawer
+        isOpen={isProfileOpen}
+        onClose={() => setIsProfileOpen(false)}
+        user={user}
+        stats={stats}
+      />
+
       {/* ── TOAST DE CONQUISTA ── */}
       <AnimatePresence>
         {newBadge && (
@@ -438,9 +427,9 @@ export default function Home() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 20, scale: 0.95 }}
             transition={{ type: 'spring', damping: 20, stiffness: 300 }}
-            className="fixed bottom-28 left-1/2 -translate-x-1/2 z-[120] bg-[#1A1A1A] text-white rounded-2xl px-5 py-4 flex items-center gap-3 shadow-2xl shadow-black/25 min-w-[220px]"
+            className="fixed bottom-28 left-1/2 -translate-x-1/2 z-[120] bg-[#1A1A1A] text-white rounded-2xl px-5 py-4 flex items-center gap-3 shadow-2xl shadow-black/25 min-w-[240px]"
           >
-            <span className="text-2xl">{newBadge.icon}</span>
+            <BadgeEmblem badgeId={newBadge.id} tier={newBadge.tier} unlocked size={38} />
             <div>
               <p className="text-[9px] font-black uppercase tracking-widest text-stone-400 mb-0.5">
                 Conquista desbloqueada

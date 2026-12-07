@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { supabase } from '@/lib/supabaseClient';
 import {
   XP_PER_PAGE,
+  awardReadingMinutes,
   awardReadingXp,
   ensureUserStats,
   fetchAndBuildBadgeContext,
@@ -15,6 +16,14 @@ import {
   recordReadingSessionSignals,
   syncUnlockedBadges,
 } from '@/lib/gamification';
+import {
+  isSoundEnabled,
+  playAchievementSparkle,
+  playBookClose,
+  playBookOpen,
+  playPageTurn,
+  setSoundEnabled,
+} from '@/lib/sounds';
 import {
   enqueueOfflineAction,
   flushOfflineQueue,
@@ -30,10 +39,25 @@ import {
 import ReaderDrawers, { type TocItem } from '@/components/reader/ReaderDrawers';
 import PdfViewer, {
   type ReaderFontFamily,
+  type ReaderMarginPreset,
   type ReaderTheme,
 } from '@/components/reader/PdfViewer';
 import {
-  ArrowLeft, Bookmark, List, Loader2, StickyNote, X, Check, Minus, Plus, Sparkles
+  ArrowLeft,
+  Bookmark,
+  List,
+  Loader2,
+  StickyNote,
+  X,
+  Check,
+  Minus,
+  Plus,
+  Sparkles,
+  Clock,
+  Pause,
+  Play,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
@@ -155,6 +179,19 @@ function ReaderContent() {
     const saved = localStorage.getItem('ibread_font_family');
     return saved === 'sans' || saved === 'mono' || saved === 'serif' ? saved : 'serif';
   });
+  const [lineHeight, setLineHeight] = useState<number>(() => {
+    if (typeof window === 'undefined') return 1.75;
+    const saved = Number(localStorage.getItem('ibread_line_height'));
+    return saved === 1.4 || saved === 1.75 || saved === 2.1 ? saved : 1.75;
+  });
+  const [marginPreset, setMarginPreset] = useState<ReaderMarginPreset>(() => {
+    if (typeof window === 'undefined') return 'normal';
+    const saved = localStorage.getItem('ibread_margin_preset');
+    return saved === 'compact' || saved === 'normal' || saved === 'wide' ? saved : 'normal';
+  });
+  const [soundOn, setSoundOn] = useState<boolean>(() => isSoundEnabled());
+  const [sessionSeconds, setSessionSeconds] = useState(0);
+  const [sessionPaused, setSessionPaused] = useState(false);
   const [pdfReflowMode, setPdfReflowMode] = useState(false);
   const [isTypographyOpen, setTypographyOpen] = useState(false);
   const [uiVisible, setUiVisible] = useState(true);
@@ -191,11 +228,22 @@ function ReaderContent() {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const bookInstanceRef = useRef<any>(null);
   const applyThemeRef = useRef<
-    ((th: ReaderTheme, size?: number, family?: ReaderFontFamily) => void) | null
+    ((
+      th: ReaderTheme,
+      size?: number,
+      family?: ReaderFontFamily,
+      lh?: number,
+      margin?: ReaderMarginPreset
+    ) => void) | null
   >(null);
   const themeRef = useRef<ReaderTheme>(theme);
   const fontSizeRef = useRef<number>(fontSize);
   const fontFamilyRef = useRef<ReaderFontFamily>(fontFamily);
+  const lineHeightRef = useRef<number>(lineHeight);
+  const marginPresetRef = useRef<ReaderMarginPreset>(marginPreset);
+  const lastActivityAtRef = useRef<number>(Date.now());
+  const pendingActiveSecondsRef = useRef<number>(0);
+  const bookOpenSoundPlayedRef = useRef<boolean>(false);
   const offlineBufferRef = useRef<ArrayBuffer | null>(null);
   const pdfBlobUrlRef = useRef<string | null>(null);
   const currentCfiRef = useRef<string | null>(null);
@@ -225,6 +273,60 @@ function ReaderContent() {
     fontFamilyRef.current = fontFamily;
     if (typeof window !== 'undefined') localStorage.setItem('ibread_font_family', fontFamily);
   }, [fontFamily]);
+
+  useEffect(() => {
+    lineHeightRef.current = lineHeight;
+    if (typeof window !== 'undefined') localStorage.setItem('ibread_line_height', String(lineHeight));
+  }, [lineHeight]);
+
+  useEffect(() => {
+    marginPresetRef.current = marginPreset;
+    if (typeof window !== 'undefined') localStorage.setItem('ibread_margin_preset', marginPreset);
+  }, [marginPreset]);
+
+  // Som sutil de abrir livro ao terminar o carregamento
+  useEffect(() => {
+    if (!loadingReader && book && !readerError && !bookOpenSoundPlayedRef.current) {
+      bookOpenSoundPlayedRef.current = true;
+      playBookOpen();
+    }
+  }, [loadingReader, book, readerError]);
+
+  // Cronômetro real de sessão (pausa se aba ficar oculta ou >3 min sem interação)
+  useEffect(() => {
+    if (!userId || !book || readerError || sessionPaused) return;
+
+    const markActive = () => {
+      lastActivityAtRef.current = Date.now();
+    };
+    window.addEventListener('pointerdown', markActive, { passive: true });
+    window.addEventListener('keydown', markActive, { passive: true });
+
+    const interval = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastActivityAtRef.current > 180_000) return;
+
+      setSessionSeconds((s) => s + 1);
+      pendingActiveSecondsRef.current += 1;
+
+      if (pendingActiveSecondsRef.current >= 60) {
+        const minsToSave = Math.floor(pendingActiveSecondsRef.current / 60);
+        pendingActiveSecondsRef.current = pendingActiveSecondsRef.current % 60;
+        awardReadingMinutes(supabase, userId, minsToSave, book.id);
+      }
+    }, 1000);
+
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('pointerdown', markActive);
+      window.removeEventListener('keydown', markActive);
+      if (pendingActiveSecondsRef.current >= 30) {
+        const remainingMins = Math.max(1, Math.round(pendingActiveSecondsRef.current / 60));
+        pendingActiveSecondsRef.current = 0;
+        awardReadingMinutes(supabase, userId, remainingMins, book.id);
+      }
+    };
+  }, [userId, book, readerError, sessionPaused]);
 
   useEffect(() => {
     currentPageRef.current = currentPage;
@@ -457,6 +559,7 @@ function ReaderContent() {
 
       if (newlyUnlocked.length > 0) {
         const b = newlyUnlocked[0];
+        playAchievementSparkle();
         showToast(b.icon, `Conquista: ${b.label}`, `+${b.xpReward} XP`);
       }
     },
@@ -504,6 +607,7 @@ function ReaderContent() {
     if (!result) return;
 
     if (result.leveledUp) {
+      playAchievementSparkle();
       showToast('⭐', `Nível ${result.newLevel}!`, 'Você subiu de nível');
     }
     await checkBadgesInReader(userId);
@@ -619,6 +723,8 @@ function ReaderContent() {
   );
 
   const goPrev = useCallback(() => {
+    lastActivityAtRef.current = Date.now();
+    playPageTurn();
     if (isEpub) {
       renditionRef.current?.prev();
     } else {
@@ -627,6 +733,8 @@ function ReaderContent() {
   }, [isEpub, goToPdfPage]);
 
   const goNext = useCallback(() => {
+    lastActivityAtRef.current = Date.now();
+    playPageTurn();
     if (isEpub) {
       renditionRef.current?.next();
     } else {
@@ -725,20 +833,23 @@ function ReaderContent() {
         const applyEpubTheme = (
           th: ReaderTheme,
           size: number = fontSizeRef.current,
-          family: ReaderFontFamily = fontFamilyRef.current
+          family: ReaderFontFamily = fontFamilyRef.current,
+          lh: number = lineHeightRef.current,
+          margin: ReaderMarginPreset = marginPresetRef.current
         ) => {
           const cfg = THEMES[th];
           const fontStack = FONT_STACKS[family];
+          const paddingPx = margin === 'compact' ? '16px' : margin === 'wide' ? '54px' : '32px';
           rendition.themes.register('ibread', {
             'html, body': {
               background: `${cfg.epubBg} !important`,
               color: `${cfg.epubColor} !important`,
               'font-family': `${fontStack} !important`,
               'font-size': `${size}px !important`,
-              'line-height': '1.75 !important',
+              'line-height': `${lh} !important`,
             },
             body: {
-              padding: '32px !important',
+              padding: `28px ${paddingPx} !important`,
             },
             'p, div, span, li, blockquote, a': {
               'font-family': 'inherit !important',
@@ -752,7 +863,13 @@ function ReaderContent() {
           rendition.themes.select('ibread');
         };
 
-        applyEpubTheme(themeRef.current, fontSizeRef.current, fontFamilyRef.current);
+        applyEpubTheme(
+          themeRef.current,
+          fontSizeRef.current,
+          fontFamilyRef.current,
+          lineHeightRef.current,
+          marginPresetRef.current
+        );
         applyThemeRef.current = applyEpubTheme;
 
         await bi.ready;
@@ -940,18 +1057,46 @@ function ReaderContent() {
 
   const changeTheme = (t: ReaderTheme) => {
     setTheme(t);
-    applyThemeRef.current?.(t, fontSize, fontFamily);
+    applyThemeRef.current?.(t, fontSize, fontFamily, lineHeight, marginPreset);
   };
 
   const changeFontSize = (nextSize: number) => {
     const clamped = Math.max(14, Math.min(28, nextSize));
     setFontSize(clamped);
-    applyThemeRef.current?.(theme, clamped, fontFamily);
+    applyThemeRef.current?.(theme, clamped, fontFamily, lineHeight, marginPreset);
   };
 
   const changeFontFamily = (nextFamily: ReaderFontFamily) => {
     setFontFamily(nextFamily);
-    applyThemeRef.current?.(theme, fontSize, nextFamily);
+    applyThemeRef.current?.(theme, fontSize, nextFamily, lineHeight, marginPreset);
+  };
+
+  const changeLineHeight = (nextLh: number) => {
+    setLineHeight(nextLh);
+    applyThemeRef.current?.(theme, fontSize, fontFamily, nextLh, marginPreset);
+  };
+
+  const changeMarginPreset = (nextMargin: ReaderMarginPreset) => {
+    setMarginPreset(nextMargin);
+    applyThemeRef.current?.(theme, fontSize, fontFamily, lineHeight, nextMargin);
+  };
+
+  const handleToggleReaderSound = () => {
+    const next = !soundOn;
+    setSoundEnabled(next);
+    setSoundOn(next);
+    if (next) playPageTurn();
+  };
+
+  const handleCloseReader = () => {
+    playBookClose();
+    router.back();
+  };
+
+  const formatTimer = (secs: number) => {
+    const m = Math.floor(secs / 60);
+    const s = secs % 60;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   };
 
   // ─── Marcador (Bookmark) ──────────────────────────────────────────────────
@@ -1207,7 +1352,7 @@ function ReaderContent() {
           >
             <div className="flex items-center gap-2.5 min-w-0">
               <button
-                onClick={() => router.back()}
+                onClick={handleCloseReader}
                 className="p-1.5 rounded-full opacity-60 hover:opacity-100 transition-opacity"
                 aria-label="Voltar para a estante"
               >
@@ -1232,7 +1377,27 @@ function ReaderContent() {
               </div>
             </div>
 
-            <div className="flex items-center gap-2 flex-shrink-0">
+            <div className="flex items-center gap-1.5 flex-shrink-0">
+              {!readerError && book?.pdf_url && (
+                <button
+                  onClick={() => {
+                    lastActivityAtRef.current = Date.now();
+                    setSessionPaused((p) => !p);
+                  }}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-[10px] font-bold tabular-nums transition-colors ${
+                    sessionPaused
+                      ? 'bg-amber-500/20 text-amber-600'
+                      : 'bg-black/5 hover:bg-black/10'
+                  }`}
+                  title={sessionPaused ? 'Retomar cronômetro da sessão' : 'Pausar cronômetro da sessão'}
+                  aria-label="Cronômetro da sessão de leitura"
+                >
+                  {sessionPaused ? <Play size={10} fill="currentColor" /> : <Clock size={11} />}
+                  <span>{formatTimer(sessionSeconds)}</span>
+                  {!sessionPaused && <Pause size={9} className="opacity-50" />}
+                </button>
+              )}
+
               <button
                 onClick={() => setTypographyOpen((v) => !v)}
                 className={`px-2.5 py-1.5 rounded-full text-xs font-black tracking-tight transition-colors ${
@@ -1329,6 +1494,74 @@ function ReaderContent() {
                   {f.label}
                 </button>
               ))}
+            </div>
+
+            {/* Entrelinha */}
+            <div className="pt-2 border-t border-stone-100 space-y-1.5">
+              <span className="text-[10px] font-black uppercase tracking-[0.2em] text-stone-400">
+                Entrelinha
+              </span>
+              <div className="grid grid-cols-3 gap-1.5">
+                {([
+                  { value: 1.4, label: 'Compacta' },
+                  { value: 1.75, label: 'Normal' },
+                  { value: 2.1, label: 'Ampla' },
+                ] as const).map((lh) => (
+                  <button
+                    key={lh.value}
+                    onClick={() => changeLineHeight(lh.value)}
+                    className={`py-1.5 rounded-lg text-[11px] font-bold transition-colors ${
+                      lineHeight === lh.value
+                        ? 'bg-[#1A1A1A] text-white'
+                        : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
+                    }`}
+                  >
+                    {lh.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Margens */}
+            <div className="space-y-1.5">
+              <span className="text-[10px] font-black uppercase tracking-[0.2em] text-stone-400">
+                Margens
+              </span>
+              <div className="grid grid-cols-3 gap-1.5">
+                {([
+                  { id: 'compact', label: 'Estreita' },
+                  { id: 'normal', label: 'Média' },
+                  { id: 'wide', label: 'Larga' },
+                ] as const).map((m) => (
+                  <button
+                    key={m.id}
+                    onClick={() => changeMarginPreset(m.id)}
+                    className={`py-1.5 rounded-lg text-[11px] font-bold transition-colors ${
+                      marginPreset === m.id
+                        ? 'bg-[#1A1A1A] text-white'
+                        : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Efeitos Sonoros Sutis */}
+            <div className="pt-2 border-t border-stone-100 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                {soundOn ? <Volume2 size={14} /> : <VolumeX size={14} className="text-stone-400" />}
+                <span className="text-[11px] font-bold">Sons sutis</span>
+              </div>
+              <button
+                onClick={handleToggleReaderSound}
+                className={`px-3 py-1 rounded-full text-[10px] font-bold transition-colors ${
+                  soundOn ? 'bg-[#1A1A1A] text-white' : 'bg-stone-100 text-stone-500'
+                }`}
+              >
+                {soundOn ? 'Ligado' : 'Mudo'}
+              </button>
             </div>
 
             {fileFormat === 'pdf' && (
@@ -1428,6 +1661,8 @@ function ReaderContent() {
               reflowMode={pdfReflowMode}
               fontSize={fontSize}
               fontFamily={fontFamily}
+              lineHeight={lineHeight}
+              marginPreset={marginPreset}
               onDocumentReady={handlePdfReady}
               onError={handlePdfError}
               onSelectText={(text) => {

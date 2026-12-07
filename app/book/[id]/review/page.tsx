@@ -22,6 +22,7 @@ import {
   type BookHighlight,
   type BookReviewData,
 } from '@/lib/types';
+import { playAchievementSparkle } from '@/lib/sounds';
 import SocialShareModal from '@/components/SocialShareModal';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -255,6 +256,7 @@ export default function BookReviewPage() {
       if (result.newlyUnlocked.length > 0) {
         setUnlockedBadgeIds(result.updatedBadgeIds);
         setStats(result.updatedStats);
+        playAchievementSparkle();
         setUnlockedBadgeToast(result.newlyUnlocked[0]);
         setTimeout(() => setUnlockedBadgeToast(null), 3500);
       }

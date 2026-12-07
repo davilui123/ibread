@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { hasBookReviewContent, type Book } from './types';
+import { hasBookReviewContent, parseBookReview, type Book } from './types';
 
 export interface UserStats {
   user_id: string;
@@ -902,6 +902,9 @@ export async function awardReadingXp(
   if (!stats) return null;
 
   const pagesRead = Math.floor(xpAmount / XP_PER_PAGE);
+  if (pagesRead > 0) {
+    recordDailyReadingLog(userId, { pages: pagesRead });
+  }
   const newXp = (stats.xp ?? 0) + xpAmount;
   const prevLevel = stats.level ?? 1;
   const newLevel = getLevelFromXp(newXp);
@@ -1291,4 +1294,230 @@ export async function updateWeeklyGoal(
 
   return data as UserStats;
 }
+
+// ─── Histórico Diário, Tempo Real, Meta Anual & IBRead Wrapped ────────────────
+
+export interface DailyReadingEntry {
+  pages: number;
+  minutes: number;
+  bookIds?: string[];
+}
+
+export type ReadingHistoryMap = Record<string, DailyReadingEntry>;
+
+export function getReadingHistory(userId: string): ReadingHistoryMap {
+  if (typeof window === 'undefined' || !userId) return {};
+  try {
+    const raw = localStorage.getItem(`ibread_reading_history_${userId}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as ReadingHistoryMap;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function recordDailyReadingLog(
+  userId: string,
+  delta: { pages?: number; minutes?: number; bookId?: string },
+  now: Date = new Date()
+): ReadingHistoryMap {
+  const history = getReadingHistory(userId);
+  if (typeof window === 'undefined' || !userId) return history;
+
+  const ymd = getLocalDateString(now);
+  const current = history[ymd] || { pages: 0, minutes: 0, bookIds: [] };
+  const nextBookIds = new Set(current.bookIds || []);
+  if (delta.bookId) nextBookIds.add(delta.bookId);
+
+  const nextEntry: DailyReadingEntry = {
+    pages: current.pages + Math.max(0, Math.round(delta.pages ?? 0)),
+    minutes: current.minutes + Math.max(0, Math.round(delta.minutes ?? 0)),
+    bookIds: Array.from(nextBookIds),
+  };
+
+  const nextHistory: ReadingHistoryMap = { ...history, [ymd]: nextEntry };
+  try {
+    localStorage.setItem(`ibread_reading_history_${userId}`, JSON.stringify(nextHistory));
+  } catch {
+    // silencioso
+  }
+  return nextHistory;
+}
+
+export async function awardReadingMinutes(
+  supabase: SupabaseClient,
+  userId: string,
+  minutesDelta: number,
+  bookId?: string
+): Promise<number | null> {
+  const cleanMinutes = Math.max(0, Math.round(minutesDelta));
+  if (cleanMinutes <= 0) return null;
+
+  recordDailyReadingLog(userId, { minutes: cleanMinutes, bookId });
+
+  const stats = await ensureUserStats(supabase, userId);
+  if (!stats) return null;
+
+  const nextTotalMinutes = (stats.total_minutes ?? 0) + cleanMinutes;
+  const { error } = await supabase
+    .from('user_stats')
+    .update({ total_minutes: nextTotalMinutes })
+    .eq('user_id', userId);
+
+  if (error) {
+    console.error('Erro ao salvar minutos de leitura:', error);
+    return null;
+  }
+
+  return nextTotalMinutes;
+}
+
+export function getAnnualGoal(userId: string, year: number = new Date().getFullYear()): number {
+  if (typeof window === 'undefined' || !userId) return 12;
+  try {
+    const raw = localStorage.getItem(`ibread_annual_goal_${userId}_${year}`);
+    const parsed = raw ? Number(raw) : NaN;
+    return Number.isFinite(parsed) && parsed >= 1 ? Math.round(parsed) : 12;
+  } catch {
+    return 12;
+  }
+}
+
+export function setAnnualGoal(
+  userId: string,
+  goal: number,
+  year: number = new Date().getFullYear()
+): number {
+  const clamped = Math.max(1, Math.min(365, Math.round(goal)));
+  if (typeof window !== 'undefined' && userId) {
+    try {
+      localStorage.setItem(`ibread_annual_goal_${userId}_${year}`, String(clamped));
+    } catch {
+      // silencioso
+    }
+  }
+  return clamped;
+}
+
+export function formatReadingDuration(totalMinutes: number): string {
+  const mins = Math.max(0, Math.round(totalMinutes));
+  if (mins === 0) return '0 min';
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  if (hrs === 0) return `${rem} min`;
+  if (rem === 0) return `${hrs}h`;
+  return `${hrs}h ${rem}m`;
+}
+
+export interface WrappedSummary {
+  period: 'month' | 'year';
+  periodLabel: string;
+  finishedBooksCount: number;
+  pagesRead: number;
+  totalMinutes: number;
+  activeDays: number;
+  pagesPerHour: number;
+  bestDayPages: number;
+  highlightBookTitle: string | null;
+  streakCount: number;
+}
+
+const PT_MONTHS = [
+  'Janeiro',
+  'Fevereiro',
+  'Março',
+  'Abril',
+  'Maio',
+  'Junho',
+  'Julho',
+  'Agosto',
+  'Setembro',
+  'Outubro',
+  'Novembro',
+  'Dezembro',
+];
+
+export function computeWrappedSummary(params: {
+  period: 'month' | 'year';
+  books: Book[];
+  stats: UserStats | null;
+  history: ReadingHistoryMap;
+  now?: Date;
+}): WrappedSummary {
+  const now = params.now ?? new Date();
+  const year = now.getFullYear();
+  const month = now.getMonth();
+  const monthPrefix = `${year}-${String(month + 1).padStart(2, '0')}`;
+  const yearPrefix = `${year}-`;
+  const prefix = params.period === 'month' ? monthPrefix : yearPrefix;
+
+  let pagesFromHistory = 0;
+  let minutesFromHistory = 0;
+  let activeDays = 0;
+  let bestDayPages = 0;
+
+  for (const [ymd, entry] of Object.entries(params.history)) {
+    if (!ymd.startsWith(prefix)) continue;
+    const p = entry.pages || 0;
+    const m = entry.minutes || 0;
+    if (p > 0 || m > 0) {
+      activeDays += 1;
+      pagesFromHistory += p;
+      minutesFromHistory += m;
+      if (p > bestDayPages) bestDayPages = p;
+    }
+  }
+
+  // Livros finalizados no período
+  const finishedInPeriod = params.books.filter((b) => {
+    if (b.status !== 'finalizado') return false;
+    const rev = parseBookReview(b.personal_notes);
+    const refDate = rev.finishedAt || b.updated_at || '';
+    return refDate.startsWith(prefix);
+  });
+
+  const finishedBooksCount = finishedInPeriod.length;
+
+  // Para o ano, combina com stats globais caso o usuário tenha lido antes do histórico diário existir
+  const pagesRead =
+    params.period === 'year'
+      ? Math.max(pagesFromHistory, params.stats?.total_pages ?? 0)
+      : Math.max(pagesFromHistory, params.stats?.weekly_pages ?? 0);
+
+  const totalMinutes =
+    params.period === 'year'
+      ? Math.max(minutesFromHistory, params.stats?.total_minutes ?? 0)
+      : minutesFromHistory;
+
+  const pagesPerHour =
+    totalMinutes >= 5 && pagesRead > 0
+      ? Math.max(1, Math.round(pagesRead / (totalMinutes / 60)))
+      : 0;
+
+  const highlightBook =
+    finishedInPeriod.find((b) => (parseBookReview(b.personal_notes).rating ?? 0) >= 4) ||
+    finishedInPeriod[0] ||
+    params.books[0] ||
+    null;
+
+  return {
+    period: params.period,
+    periodLabel: params.period === 'month' ? `${PT_MONTHS[month]} ${year}` : `${year}`,
+    finishedBooksCount,
+    pagesRead,
+    totalMinutes,
+    activeDays:
+      activeDays > 0
+        ? activeDays
+        : params.stats?.last_read_date?.startsWith(prefix)
+        ? 1
+        : 0,
+    pagesPerHour,
+    bestDayPages,
+    highlightBookTitle: highlightBook?.title ?? null,
+    streakCount: params.stats?.streak_count ?? 0,
+  };
+}
+
 

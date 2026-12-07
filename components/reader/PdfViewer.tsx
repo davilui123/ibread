@@ -5,6 +5,7 @@ import type { TocItem } from '@/components/reader/ReaderDrawers';
 
 export type ReaderTheme = 'default' | 'sepia' | 'kindle' | 'comfort';
 export type ReaderFontFamily = 'serif' | 'sans' | 'mono';
+export type ReaderMarginPreset = 'compact' | 'normal' | 'wide';
 
 interface PdfViewerProps {
   url: string;
@@ -13,6 +14,8 @@ interface PdfViewerProps {
   reflowMode?: boolean;
   fontSize?: number;
   fontFamily?: ReaderFontFamily;
+  lineHeight?: number;
+  marginPreset?: ReaderMarginPreset;
   onDocumentReady: (totalPages: number, outline: TocItem[]) => void;
   onError: (message: string) => void;
   onSelectText: (text: string) => void;
@@ -39,6 +42,12 @@ const FONT_CSS: Record<ReaderFontFamily, string> = {
   mono: 'var(--font-geist-mono), monospace',
 };
 
+const MARGIN_PX: Record<ReaderMarginPreset, string> = {
+  compact: '16px',
+  normal: '28px',
+  wide: '52px',
+};
+
 export default function PdfViewer({
   url,
   pageNumber,
@@ -46,6 +55,8 @@ export default function PdfViewer({
   reflowMode = false,
   fontSize = 18,
   fontFamily = 'serif',
+  lineHeight = 1.75,
+  marginPreset = 'normal',
   onDocumentReady,
   onError,
   onSelectText,
@@ -284,13 +295,15 @@ export default function PdfViewer({
     >
       {reflowMode ? (
         <div
-          className="w-full max-w-2xl h-full overflow-y-auto px-6 py-8 rounded-2xl select-text"
+          className="w-full max-w-2xl h-full overflow-y-auto py-8 rounded-2xl select-text"
           style={{
             background: reflowStyle.bg,
             color: reflowStyle.color,
             fontSize: `${fontSize}px`,
             fontFamily: FONT_CSS[fontFamily],
-            lineHeight: 1.75,
+            lineHeight,
+            paddingLeft: MARGIN_PX[marginPreset],
+            paddingRight: MARGIN_PX[marginPreset],
           }}
         >
           <div className="space-y-5">

@@ -4,9 +4,11 @@ import { useEffect, useRef, useState } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import {
   BADGE_CATALOG,
+  formatReadingDuration,
   getBookTelemetry,
   markSocialShareSignal,
   type Badge,
+  type WrappedSummary,
 } from '@/lib/gamification';
 import {
   getBookProgressPercent,
@@ -32,7 +34,8 @@ export type SocialMomentId =
   | 'favorite_quote'
   | 'streak_habit'
   | 'night_session'
-  | 'achievement';
+  | 'achievement'
+  | 'wrapped';
 
 type CardFormat = 'story' | 'feed';
 type CardTheme = 'light' | 'sepia' | 'dark';
@@ -56,6 +59,7 @@ const MOMENTS: MomentOption[] = [
   { id: 'streak_habit', label: 'Streak 🔥', tag: 'Consistência' },
   { id: 'night_session', label: 'Sessão Noite', tag: 'Leitura noturna' },
   { id: 'achievement', label: 'Conquista 🏅', tag: 'Medalha IBRead' },
+  { id: 'wrapped', label: 'Wrapped ✨', tag: 'Retrospectiva' },
 ];
 
 const PALETTES: Record<
@@ -108,6 +112,7 @@ interface SocialShareModalProps {
   initialMoment?: SocialMomentId;
   unlockedBadgeIds?: string[];
   initialBadge?: Badge | null;
+  wrappedSummary?: WrappedSummary | null;
   userId?: string | null;
   reviewOverride?: BookReviewData | null;
   onShared?: () => void;
@@ -191,6 +196,7 @@ function SocialShareModalInner({
   initialMoment = 'pages_milestone',
   unlockedBadgeIds = [],
   initialBadge = null,
+  wrappedSummary = null,
   userId = null,
   reviewOverride = null,
   onShared,
@@ -301,7 +307,7 @@ function SocialShareModalInner({
   // Desenha o card no <canvas> em alta resolução (1080x1920 ou 1080x1350)
   useEffect(() => {
     if (!canvasRef.current) return;
-    if (!activeBook && moment !== 'achievement') return;
+    if (!activeBook && moment !== 'achievement' && moment !== 'wrapped') return;
 
     const canvas = canvasRef.current;
     const ctx = canvas.getContext('2d');
@@ -367,7 +373,96 @@ function SocialShareModalInner({
       drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 48);
       ctx.stroke();
 
-      if (moment === 'achievement') {
+      if (moment === 'wrapped') {
+        const wData: WrappedSummary = wrappedSummary ?? {
+          period: 'year',
+          periodLabel: String(new Date().getFullYear()),
+          finishedBooksCount: books.filter((b) => b.status === 'finalizado').length,
+          pagesRead: books.reduce((sum, b) => sum + (b.current_page || 0), 0),
+          totalMinutes: 0,
+          activeDays: Math.max(1, streakCount),
+          pagesPerHour: 0,
+          bestDayPages: 0,
+          highlightBookTitle: activeBook?.title ?? null,
+          streakCount,
+        };
+
+        const badgeY = cardY + 78;
+        const tag = `IBREAD WRAPPED · ${wData.periodLabel.toUpperCase()}`;
+        ctx.font = `800 22px ${sansFont}`;
+        const badgeW = ctx.measureText(tag).width + 64;
+        const badgeX = W / 2 - badgeW / 2;
+        ctx.fillStyle = pal.track;
+        drawRoundedRect(ctx, badgeX, badgeY, badgeW, 54, 27);
+        ctx.fill();
+        ctx.fillStyle = pal.ink;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(tag, W / 2, badgeY + 28);
+
+        let cy = badgeY + (format === 'story' ? 140 : 108);
+        ctx.fillStyle = pal.ink;
+        ctx.font = `italic 66px ${serifFont}`;
+        ctx.fillText('Minha Retrospectiva', W / 2, cy);
+        cy += 58;
+        ctx.fillStyle = pal.muted;
+        ctx.font = `600 28px ${sansFont}`;
+        ctx.fillText(`Leituras em ${wData.periodLabel}`, W / 2, cy);
+        cy += format === 'story' ? 92 : 66;
+
+        // Grade 2x2 de métricas principais
+        const tileW = (cardW - 140) / 2;
+        const tileH = format === 'story' ? 190 : 148;
+        const gap = 24;
+        const startX = W / 2 - tileW - gap / 2;
+        const metrics = [
+          { label: 'LIVROS CONCLUÍDOS', value: String(wData.finishedBooksCount) },
+          { label: 'PÁGINAS LIDAS', value: String(wData.pagesRead) },
+          { label: 'TEMPO LENDO', value: formatReadingDuration(wData.totalMinutes) },
+          {
+            label: wData.pagesPerHour > 0 ? 'VELOCIDADE' : 'DIAS ATIVOS',
+            value:
+              wData.pagesPerHour > 0
+                ? `${wData.pagesPerHour} págs/h`
+                : `${wData.activeDays} ${wData.activeDays === 1 ? 'dia' : 'dias'}`,
+          },
+        ];
+
+        metrics.forEach((m, idx) => {
+          const col = idx % 2;
+          const row = Math.floor(idx / 2);
+          const tx = startX + col * (tileW + gap);
+          const ty = cy + row * (tileH + gap);
+
+          ctx.fillStyle = pal.track;
+          drawRoundedRect(ctx, tx, ty, tileW, tileH, 28);
+          ctx.fill();
+
+          ctx.fillStyle = pal.muted;
+          ctx.font = `700 18px ${sansFont}`;
+          ctx.fillText(m.label, tx + tileW / 2, ty + tileH * 0.34);
+
+          ctx.fillStyle = pal.ink;
+          ctx.font = `800 ${format === 'story' ? 52 : 42}px ${sansFont}`;
+          ctx.fillText(m.value, tx + tileW / 2, ty + tileH * 0.67);
+        });
+
+        cy += (tileH + gap) * 2 + (format === 'story' ? 46 : 26);
+
+        if (wData.highlightBookTitle) {
+          ctx.fillStyle = pal.muted;
+          ctx.font = `700 20px ${sansFont}`;
+          ctx.fillText('OBRA DESTAQUE DO PERÍODO', W / 2, cy);
+          cy += 44;
+          ctx.fillStyle = pal.ink;
+          ctx.font = `italic 38px ${serifFont}`;
+          const hlLines = wrapText(ctx, `“${wData.highlightBookTitle}”`, cardW - 120, 2);
+          for (const l of hlLines) {
+            ctx.fillText(l, W / 2, cy);
+            cy += 44;
+          }
+        }
+      } else if (moment === 'achievement') {
         const badgeTag = activeBadge.seasonal
           ? 'CONQUISTA SAZONAL'
           : activeBadge.secret
@@ -803,6 +898,8 @@ function SocialShareModalInner({
     streakCount,
     userId,
     reviewOverride,
+    wrappedSummary,
+    books,
   ]);
 
   const getCanvasPngBlob = async (): Promise<Blob | null> => {
@@ -844,12 +941,14 @@ function SocialShareModalInner({
     const slug =
       moment === 'achievement'
         ? activeBadge.id
+        : moment === 'wrapped'
+        ? `wrapped_${(wrappedSummary?.periodLabel || 'ibread').replace(/[^a-z0-9]/gi, '_').toLowerCase()}`
         : (activeBook?.title || 'livro').replace(/[^a-z0-9]/gi, '_').toLowerCase();
     return `ibread_${slug}_${moment}.png`;
   };
 
   const handleDownload = async () => {
-    if (!canvasRef.current || (!activeBook && moment !== 'achievement')) return;
+    if (!canvasRef.current || (!activeBook && moment !== 'achievement' && moment !== 'wrapped')) return;
     const fileName = buildShareFileName();
 
     const blob = await getCanvasPngBlob();
@@ -876,13 +975,19 @@ function SocialShareModalInner({
   };
 
   const handleNativeShare = async () => {
-    if (!canvasRef.current || (!activeBook && moment !== 'achievement')) return;
+    if (!canvasRef.current || (!activeBook && moment !== 'achievement' && moment !== 'wrapped')) return;
     const fileName = buildShareFileName();
     const shareTitle =
-      moment === 'achievement' ? `Conquista IBRead: ${activeBadge.label}` : activeBook?.title || 'IBRead';
+      moment === 'achievement'
+        ? `Conquista IBRead: ${activeBadge.label}`
+        : moment === 'wrapped'
+        ? `IBRead Wrapped ${wrappedSummary?.periodLabel || ''}`
+        : activeBook?.title || 'IBRead';
     const shareText =
       moment === 'achievement'
         ? `Desbloqueei ${activeBadge.label} no IBRead!`
+        : moment === 'wrapped'
+        ? `Minha retrospectiva de leitura no IBRead (${wrappedSummary?.periodLabel || ''})!`
         : `Lendo ${activeBook?.title || ''} no IBRead`;
 
     const cachedBlob = latestBlobRef.current;
@@ -943,14 +1048,14 @@ function SocialShareModalInner({
               </button>
             </div>
 
-            {!activeBook && moment !== 'achievement' ? (
+            {!activeBook && moment !== 'achievement' && moment !== 'wrapped' ? (
               <p className="text-xs text-stone-400 py-10 text-center">
                 Adicione um livro na biblioteca para gerar seu card social.
               </p>
             ) : (
               <div className="space-y-4">
                 {/* Seletor de livro quando vem lista e não é card exclusivo */}
-                {books.length > 1 && moment !== 'achievement' && activeBook && (
+                {books.length > 1 && moment !== 'achievement' && moment !== 'wrapped' && activeBook && (
                   <select
                     value={activeBook.id}
                     onChange={(e) => setSelectedBookId(e.target.value)}

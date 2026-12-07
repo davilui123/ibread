@@ -9,7 +9,10 @@ import {
   syncUnlockedBadges,
   type Badge,
   type UserStats,
+  type WrappedSummary,
 } from '@/lib/gamification';
+import { checkAndFireDailyReminder } from '@/lib/reminders';
+import { playAchievementSparkle, playAppOpen } from '@/lib/sounds';
 import {
   flushOfflineQueue,
   getUserSnapshot,
@@ -58,6 +61,7 @@ export default function Home() {
     book: Book | null;
     moment: SocialMomentId;
     badge?: Badge | null;
+    wrapped?: WrappedSummary | null;
   } | null>(null);
 
   const checkingBadgesRef = useRef(false);
@@ -216,9 +220,21 @@ export default function Home() {
 
   useEffect(() => {
     if (user?.id) {
+      playAppOpen();
       loadUserData(user.id);
     }
   }, [user?.id, loadUserData]);
+
+  // Verifica lembrete diário de streak (PWA Notification)
+  useEffect(() => {
+    if (!user?.id || !statsLoaded) return;
+    const runCheck = () => {
+      checkAndFireDailyReminder(user.id, stats?.last_read_date, stats?.streak_count ?? 0);
+    };
+    runCheck();
+    const timer = setInterval(runCheck, 60000);
+    return () => clearInterval(timer);
+  }, [user?.id, statsLoaded, stats?.last_read_date, stats?.streak_count]);
 
   const [badgeSignalTick, setBadgeSignalTick] = useState(0);
 
@@ -264,6 +280,7 @@ export default function Home() {
             return next;
           });
           setStats(result.updatedStats);
+          playAchievementSparkle();
           setNewBadge(result.newlyUnlocked[0]);
           setTimeout(() => setNewBadge(null), 3500);
         }
@@ -365,6 +382,9 @@ export default function Home() {
               onShareBadge={(badge) =>
                 setShareState({ book: books[0] || null, moment: 'achievement', badge })
               }
+              onShareWrapped={(wrapped) =>
+                setShareState({ book: books[0] || null, moment: 'wrapped', wrapped })
+              }
             />
           )}
         </>
@@ -405,6 +425,7 @@ export default function Home() {
         initialMoment={shareState?.moment ?? 'pages_milestone'}
         unlockedBadgeIds={unlockedBadgeIds}
         initialBadge={shareState?.badge ?? null}
+        wrappedSummary={shareState?.wrapped ?? null}
         userId={user.id}
         onShared={() => setBadgeSignalTick((v) => v + 1)}
       />

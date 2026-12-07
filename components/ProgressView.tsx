@@ -3,24 +3,63 @@
 import { useMemo, useState } from 'react';
 import type { User as SupabaseUser } from '@supabase/supabase-js';
 import { supabase } from '@/lib/supabaseClient';
-import type { Book } from '@/lib/types';
+import { parseBookReview, type Book } from '@/lib/types';
 import {
   BADGE_CATALOG,
   BADGE_CATEGORY_LABELS,
+  computeWrappedSummary,
+  formatReadingDuration,
+  getAnnualGoal,
   getBadgeProgress,
   getLevelTitle,
+  getLocalDateString,
+  getReadingHistory,
   isStreakActiveForDate,
+  setAnnualGoal,
   updateWeeklyGoal,
   xpProgressInLevel,
   type Badge,
   type BadgeCategory,
   type BadgeContext,
   type BadgeTier,
+  type ReadingHistoryMap,
   type UserStats,
+  type WrappedSummary,
 } from '@/lib/gamification';
+import {
+  getNotificationPermissionState,
+  getReminderConfig,
+  requestReminderPermission,
+  saveReminderConfig,
+  showStreakNotification,
+  type StreakReminderConfig,
+} from '@/lib/reminders';
+import {
+  isSoundEnabled,
+  playAchievementSparkle,
+  setSoundEnabled,
+} from '@/lib/sounds';
 import { motion } from 'framer-motion';
 import {
-  Flame, Target, BookMarked, BookOpen, CheckCircle2, Lock, LogOut, User, Check, Share2, Sparkles
+  Flame,
+  Target,
+  BookMarked,
+  BookOpen,
+  CheckCircle2,
+  Lock,
+  LogOut,
+  User,
+  Check,
+  Share2,
+  Sparkles,
+  Clock,
+  Gauge,
+  Calendar,
+  Volume2,
+  VolumeX,
+  Bell,
+  BellOff,
+  Trophy,
 } from 'lucide-react';
 
 interface ProgressViewProps {
@@ -33,9 +72,11 @@ interface ProgressViewProps {
   onStatsUpdated: (stats: UserStats) => void;
   onOpenShare?: () => void;
   onShareBadge?: (badge: Badge) => void;
+  onShareWrapped?: (wrapped: WrappedSummary) => void;
 }
 
 const GOAL_PRESETS = [25, 50, 100, 200];
+const ANNUAL_GOAL_PRESETS = [6, 12, 24, 36];
 
 const TIER_STYLES: Record<BadgeTier, { label: string; className: string }> = {
   bronze: {
@@ -66,12 +107,30 @@ export default function ProgressView({
   onStatsUpdated,
   onOpenShare,
   onShareBadge,
+  onShareWrapped,
 }: ProgressViewProps) {
+  const currentYear = new Date().getFullYear();
   const [goalDraft, setGoalDraft] = useState<string | null>(null);
   const [savingGoal, setSavingGoal] = useState(false);
   const [goalSaved, setGoalSaved] = useState(false);
+  const [annualGoal, setAnnualGoalState] = useState<number>(() =>
+    getAnnualGoal(user.id, currentYear)
+  );
+  const [annualGoalDraft, setAnnualGoalDraft] = useState<string | null>(null);
+  const [annualSaved, setAnnualSaved] = useState(false);
+  const [wrappedPeriod, setWrappedPeriod] = useState<'month' | 'year'>('year');
+  const [selectedHeatmapDay, setSelectedHeatmapDay] = useState<string | null>(null);
+  const [soundOn, setSoundOn] = useState<boolean>(() => isSoundEnabled());
+  const [reminderCfg, setReminderCfg] = useState<StreakReminderConfig>(() =>
+    getReminderConfig(user.id)
+  );
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission | 'unsupported'>(() =>
+    getNotificationPermissionState()
+  );
+  const [reminderFeedback, setReminderFeedback] = useState<string | null>(null);
   const [badgeFilter, setBadgeFilter] = useState<'all' | 'unlocked' | BadgeCategory>('all');
   const goalInput = goalDraft ?? String(stats?.weekly_goal ?? 50);
+  const annualGoalInput = annualGoalDraft ?? String(annualGoal);
 
   const level = stats?.level ?? 1;
   const xp = stats?.xp ?? 0;
@@ -87,6 +146,176 @@ export default function ProgressView({
   const weeklyPercent = Math.min(100, Math.round((weeklyPages / weeklyGoal) * 100));
 
   const finishedCount = books.filter((b) => b.status === 'finalizado').length;
+
+  // Histórico diário combinado com registros conhecidos de livros/streak
+  const readingHistory: ReadingHistoryMap = useMemo(() => {
+    const base = getReadingHistory(user.id);
+    const merged: ReadingHistoryMap = { ...base };
+
+    if (stats?.last_read_date) {
+      const existing = merged[stats.last_read_date];
+      if (!existing || (existing.pages === 0 && existing.minutes === 0)) {
+        merged[stats.last_read_date] = {
+          pages: Math.max(5, existing?.pages ?? 0),
+          minutes: Math.max(5, existing?.minutes ?? 0),
+          bookIds: existing?.bookIds,
+        };
+      }
+    }
+
+    for (const b of books) {
+      if (b.status === 'finalizado') {
+        const rev = parseBookReview(b.personal_notes);
+        const ymd = (rev.finishedAt || b.updated_at || '').slice(0, 10);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(ymd) && !merged[ymd]) {
+          merged[ymd] = {
+            pages: Math.max(10, Math.min(b.total_pages || 20, 60)),
+            minutes: rev.readingMinutes ? Math.min(rev.readingMinutes, 90) : 25,
+            bookIds: [b.id],
+          };
+        }
+      }
+    }
+    return merged;
+  }, [user.id, stats, books]);
+
+  const todayYmd = getLocalDateString();
+  const todayMinutes = readingHistory[todayYmd]?.minutes ?? 0;
+
+  const yearPrefix = `${currentYear}-`;
+  const yearlyLoggedMinutes = useMemo(() => {
+    return Object.entries(readingHistory).reduce((acc, [ymd, entry]) => {
+      return ymd.startsWith(yearPrefix) ? acc + (entry.minutes || 0) : acc;
+    }, 0);
+  }, [readingHistory, yearPrefix]);
+
+  const totalMinutesYear = Math.max(yearlyLoggedMinutes, stats?.total_minutes ?? 0);
+  const totalPagesAll = stats?.total_pages ?? 0;
+  const readingSpeedPph =
+    totalMinutesYear >= 5 && totalPagesAll > 0
+      ? Math.max(1, Math.round(totalPagesAll / (totalMinutesYear / 60)))
+      : 0;
+
+  const finishedThisYear = useMemo(() => {
+    return books.filter((b) => {
+      if (b.status !== 'finalizado') return false;
+      const rev = parseBookReview(b.personal_notes);
+      const refDate = rev.finishedAt || b.updated_at || '';
+      return refDate.startsWith(yearPrefix);
+    }).length;
+  }, [books, yearPrefix]);
+
+  const annualPercent = Math.min(100, Math.round((finishedThisYear / Math.max(1, annualGoal)) * 100));
+
+  const heatmapWeeks = useMemo(() => {
+    const weeks: { ymd: string; label: string; pages: number; minutes: number; level: number }[][] = [];
+    const today = new Date();
+    today.setHours(12, 0, 0, 0);
+    // 14 semanas (98 dias) terminando no sábado da semana atual
+    const endOffset = 6 - today.getDay();
+    const endDate = new Date(today);
+    endDate.setDate(today.getDate() + endOffset);
+
+    const totalDays = 14 * 7;
+    const startDate = new Date(endDate);
+    startDate.setDate(endDate.getDate() - (totalDays - 1));
+
+    for (let w = 0; w < 14; w++) {
+      const col: { ymd: string; label: string; pages: number; minutes: number; level: number }[] = [];
+      for (let d = 0; d < 7; d++) {
+        const cur = new Date(startDate);
+        cur.setDate(startDate.getDate() + w * 7 + d);
+        const ymd = getLocalDateString(cur);
+        const entry = readingHistory[ymd];
+        const pages = entry?.pages ?? 0;
+        const minutes = entry?.minutes ?? 0;
+        const score = pages + minutes;
+        const level = score <= 0 ? 0 : score < 15 ? 1 : score < 40 ? 2 : 3;
+        col.push({
+          ymd,
+          label: cur.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' }),
+          pages,
+          minutes,
+          level,
+        });
+      }
+      weeks.push(col);
+    }
+    return weeks;
+  }, [readingHistory]);
+
+  const wrappedSummary: WrappedSummary = useMemo(
+    () =>
+      computeWrappedSummary({
+        period: wrappedPeriod,
+        books,
+        stats,
+        history: readingHistory,
+      }),
+    [wrappedPeriod, books, stats, readingHistory]
+  );
+
+  const handleSaveAnnualGoal = (next: number) => {
+    const saved = setAnnualGoal(user.id, next, currentYear);
+    setAnnualGoalState(saved);
+    setAnnualGoalDraft(null);
+    setAnnualSaved(true);
+    setTimeout(() => setAnnualSaved(false), 1800);
+  };
+
+  const handleToggleSound = () => {
+    const next = !soundOn;
+    setSoundEnabled(next);
+    setSoundOn(next);
+    if (next) playAchievementSparkle();
+  };
+
+  const handleToggleReminder = async () => {
+    if (!reminderCfg.enabled) {
+      const perm = await requestReminderPermission();
+      setNotifPerm(perm);
+      if (perm !== 'granted') {
+        setReminderFeedback(
+          perm === 'unsupported'
+            ? 'Este navegador não suporta notificações PWA.'
+            : 'Permita notificações no navegador para ativar o lembrete.'
+        );
+        return;
+      }
+      const next = { ...reminderCfg, enabled: true };
+      saveReminderConfig(user.id, next);
+      setReminderCfg(next);
+      setReminderFeedback(`Lembrete ativado para as ${next.time}!`);
+      setTimeout(() => setReminderFeedback(null), 2600);
+    } else {
+      const next = { ...reminderCfg, enabled: false };
+      saveReminderConfig(user.id, next);
+      setReminderCfg(next);
+      setReminderFeedback('Lembrete desativado.');
+      setTimeout(() => setReminderFeedback(null), 2000);
+    }
+  };
+
+  const handleReminderTimeChange = (nextTime: string) => {
+    const next = { ...reminderCfg, time: nextTime };
+    saveReminderConfig(user.id, next);
+    setReminderCfg(next);
+  };
+
+  const handleTestNotification = async () => {
+    const perm = await requestReminderPermission();
+    setNotifPerm(perm);
+    if (perm !== 'granted') {
+      setReminderFeedback('Autorize notificações no navegador para testar.');
+      return;
+    }
+    const ok = await showStreakNotification(
+      '🔥 IBRead · Lembrete de Leitura',
+      'Tudo certo! Seus lembretes diários de streak estão funcionando.'
+    );
+    setReminderFeedback(ok ? 'Notificação de teste enviada!' : 'Não foi possível enviar a notificação.');
+    setTimeout(() => setReminderFeedback(null), 2500);
+  };
 
   const effectiveCtx: BadgeContext = useMemo(
     () =>
@@ -374,6 +603,333 @@ export default function ProgressView({
             <p className="text-2xl font-black text-[#1A1A1A]">
               {finishedCount} <span className="text-xs font-semibold text-stone-400">livros</span>
             </p>
+          </div>
+
+          <div className="bg-white rounded-2xl p-4 border border-stone-100 shadow-sm">
+            <div className="flex items-center gap-2 text-stone-400 mb-2">
+              <Clock size={16} className="text-amber-500" />
+              <span className="text-[10px] font-bold uppercase tracking-wider">Tempo Real</span>
+            </div>
+            <p className="text-2xl font-black text-[#1A1A1A]">
+              {formatReadingDuration(totalMinutesYear)}
+            </p>
+            <p className="text-[10px] text-stone-400 mt-0.5">
+              Hoje: {formatReadingDuration(todayMinutes)}
+            </p>
+          </div>
+
+          <div className="bg-white rounded-2xl p-4 border border-stone-100 shadow-sm">
+            <div className="flex items-center gap-2 text-stone-400 mb-2">
+              <Gauge size={16} className="text-indigo-500" />
+              <span className="text-[10px] font-bold uppercase tracking-wider">Velocidade</span>
+            </div>
+            <p className="text-2xl font-black text-[#1A1A1A]">
+              {readingSpeedPph > 0 ? readingSpeedPph : '—'}{' '}
+              <span className="text-xs font-semibold text-stone-400">
+                {readingSpeedPph > 0 ? 'págs/h' : ''}
+              </span>
+            </p>
+            <p className="text-[10px] text-stone-400 mt-0.5">
+              {readingSpeedPph > 0 ? 'Ritmo médio real' : 'Leia 5+ min no leitor'}
+            </p>
+          </div>
+        </section>
+
+        {/* ── META ANUAL DE LIVROS ── */}
+        <section className="bg-white rounded-3xl p-6 border border-stone-100 shadow-[0_14px_35px_rgba(0,0,0,0.04)] space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-[10px] font-black uppercase tracking-[0.2em] text-stone-400">
+                Desafio {currentYear}
+              </p>
+              <h2
+                className="text-xl text-[#1A1A1A]"
+                style={{ fontFamily: 'var(--font-serif)' }}
+              >
+                Meta Anual de Livros
+              </h2>
+            </div>
+            <span className="text-xs font-black text-[#1A1A1A] bg-stone-100 px-3 py-1 rounded-full">
+              {finishedThisYear} / {annualGoal}
+            </span>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="w-full h-2.5 bg-stone-100 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-[#1A1A1A] rounded-full transition-all duration-700"
+                style={{ width: `${Math.max(annualPercent, finishedThisYear > 0 ? 4 : 0)}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-between text-[11px] font-semibold text-stone-400">
+              <span>{annualPercent}% da meta de {currentYear}</span>
+              <span>
+                {finishedThisYear >= annualGoal
+                  ? 'Meta anual atingida! 🎉'
+                  : `Faltam ${annualGoal - finishedThisYear} ${annualGoal - finishedThisYear === 1 ? 'livro' : 'livros'}`}
+              </span>
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-stone-100 flex flex-wrap items-center gap-2">
+            {ANNUAL_GOAL_PRESETS.map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => handleSaveAnnualGoal(preset)}
+                className={`px-3 py-1.5 rounded-full text-xs font-bold transition-colors ${
+                  annualGoal === preset
+                    ? 'bg-[#1A1A1A] text-white'
+                    : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
+                }`}
+              >
+                {preset}
+              </button>
+            ))}
+
+            <div className="flex items-center gap-1.5 ml-auto">
+              <input
+                type="number"
+                min={1}
+                max={365}
+                value={annualGoalInput}
+                onChange={(e) => setAnnualGoalDraft(e.target.value)}
+                className="w-16 bg-stone-50 border border-stone-200 rounded-xl px-2.5 py-1.5 text-xs font-bold text-center outline-none focus:border-[#1A1A1A]"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const parsed = Number(annualGoalInput);
+                  if (Number.isFinite(parsed) && parsed > 0) handleSaveAnnualGoal(parsed);
+                }}
+                className="px-3 py-1.5 rounded-xl bg-[#1A1A1A] text-white text-xs font-bold flex items-center gap-1"
+              >
+                {annualSaved ? <Check size={13} /> : 'Salvar'}
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* ── CALENDÁRIO / HEATMAP DE LEITURA ── */}
+        <section className="bg-white rounded-3xl p-6 border border-stone-100 shadow-[0_14px_35px_rgba(0,0,0,0.04)] space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Calendar size={16} className="text-stone-400" />
+              <div>
+                <h2
+                  className="text-xl leading-none text-[#1A1A1A]"
+                  style={{ fontFamily: 'var(--font-serif)' }}
+                >
+                  Mapa de Leitura
+                </h2>
+                <p className="text-[10px] text-stone-400 mt-1">Últimas 14 semanas</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1 text-[9px] font-bold text-stone-400">
+              <span>Menos</span>
+              <span className="w-2.5 h-2.5 rounded-[3px] bg-stone-100" />
+              <span className="w-2.5 h-2.5 rounded-[3px] bg-emerald-200" />
+              <span className="w-2.5 h-2.5 rounded-[3px] bg-emerald-500" />
+              <span className="w-2.5 h-2.5 rounded-[3px] bg-[#1A1A1A]" />
+              <span>Mais</span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-14 gap-1">
+            {heatmapWeeks.map((week, wIdx) => (
+              <div key={wIdx} className="flex flex-col gap-1">
+                {week.map((day) => {
+                  const colorClass =
+                    day.level === 0
+                      ? 'bg-stone-100'
+                      : day.level === 1
+                      ? 'bg-emerald-200'
+                      : day.level === 2
+                      ? 'bg-emerald-500'
+                      : 'bg-[#1A1A1A]';
+                  const isSelected = selectedHeatmapDay === day.ymd;
+                  return (
+                    <button
+                      key={day.ymd}
+                      type="button"
+                      onClick={() => setSelectedHeatmapDay(day.ymd)}
+                      title={`${day.label}: ${day.pages} págs · ${day.minutes} min`}
+                      className={`w-full aspect-square rounded-[4px] ${colorClass} transition-transform ${
+                        isSelected ? 'ring-2 ring-amber-500 scale-110' : 'hover:scale-105'
+                      }`}
+                      aria-label={`Dia ${day.label}: ${day.pages} páginas e ${day.minutes} minutos`}
+                    />
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+
+          <p className="text-[11px] font-semibold text-stone-400 min-h-[16px]">
+            {(() => {
+              const target = selectedHeatmapDay || todayYmd;
+              const entry = readingHistory[target];
+              const dt = new Date(`${target}T12:00:00`);
+              const label = Number.isNaN(dt.getTime())
+                ? target
+                : dt.toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' });
+              if (!entry || (entry.pages === 0 && entry.minutes === 0)) {
+                return `${label}: sem leitura registrada.`;
+              }
+              return `${label}: ${entry.pages} páginas · ${formatReadingDuration(entry.minutes)} lendo`;
+            })()}
+          </p>
+        </section>
+
+        {/* ── IBREAD WRAPPED (RESUMO MENSAL / ANUAL) ── */}
+        <section className="bg-[#1A1A1A] text-white rounded-3xl p-6 shadow-xl shadow-black/15 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <p className="text-[9px] font-black uppercase tracking-[0.22em] text-amber-400 flex items-center gap-1">
+                <Trophy size={11} />
+                IBRead Wrapped
+              </p>
+              <h2 className="text-2xl leading-tight mt-0.5" style={{ fontFamily: 'var(--font-serif)' }}>
+                Resumo · {wrappedSummary.periodLabel}
+              </h2>
+            </div>
+
+            <div className="flex bg-white/10 p-1 rounded-full gap-1">
+              {([
+                { id: 'month', label: 'Mês' },
+                { id: 'year', label: 'Ano' },
+              ] as const).map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => setWrappedPeriod(p.id)}
+                  className={`px-3 py-1 rounded-full text-[10px] font-bold transition-colors ${
+                    wrappedPeriod === p.id ? 'bg-white text-[#1A1A1A]' : 'text-stone-300'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2.5">
+            <div className="bg-white/10 rounded-2xl p-3">
+              <p className="text-[9px] uppercase tracking-wider text-stone-400 font-bold">Livros</p>
+              <p className="text-xl font-black mt-0.5">{wrappedSummary.finishedBooksCount}</p>
+            </div>
+            <div className="bg-white/10 rounded-2xl p-3">
+              <p className="text-[9px] uppercase tracking-wider text-stone-400 font-bold">Páginas</p>
+              <p className="text-xl font-black mt-0.5">{wrappedSummary.pagesRead}</p>
+            </div>
+            <div className="bg-white/10 rounded-2xl p-3">
+              <p className="text-[9px] uppercase tracking-wider text-stone-400 font-bold">Horas</p>
+              <p className="text-xl font-black mt-0.5">
+                {formatReadingDuration(wrappedSummary.totalMinutes)}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between text-[11px] text-stone-300 pt-1">
+            <span>
+              {wrappedSummary.activeDays} {wrappedSummary.activeDays === 1 ? 'dia ativo' : 'dias ativos'}
+              {wrappedSummary.pagesPerHour > 0 ? ` · ${wrappedSummary.pagesPerHour} págs/h` : ''}
+            </span>
+            {onShareWrapped && (
+              <button
+                type="button"
+                onClick={() => onShareWrapped(wrappedSummary)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white text-[#1A1A1A] text-[11px] font-bold hover:opacity-90 transition-opacity"
+              >
+                <Share2 size={12} />
+                Postar Wrapped
+              </button>
+            )}
+          </div>
+        </section>
+
+        {/* ── PREFERÊNCIAS: SONS SUTIS & LEMBRETE DE STREAK ── */}
+        <section className="bg-white rounded-3xl p-6 border border-stone-100 shadow-[0_14px_35px_rgba(0,0,0,0.04)] space-y-4">
+          <h2 className="text-xl text-[#1A1A1A]" style={{ fontFamily: 'var(--font-serif)' }}>
+            Experiência & Lembretes
+          </h2>
+
+          {/* Efeitos Sonoros */}
+          <div className="flex items-center justify-between gap-3 pb-4 border-b border-stone-100">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-2xl bg-stone-100 flex items-center justify-center text-[#1A1A1A] flex-shrink-0">
+                {soundOn ? <Volume2 size={18} /> : <VolumeX size={18} className="text-stone-400" />}
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-[#1A1A1A]">Efeitos Sonoros Sutis</p>
+                <p className="text-[11px] text-stone-400">
+                  Virada de página, abrir/fechar livro e brilho nas conquistas
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleToggleSound}
+              className={`px-3.5 py-1.5 rounded-full text-[11px] font-bold flex-shrink-0 transition-colors ${
+                soundOn ? 'bg-[#1A1A1A] text-white' : 'bg-stone-100 text-stone-500'
+              }`}
+            >
+              {soundOn ? 'Ligado' : 'Mudo'}
+            </button>
+          </div>
+
+          {/* Lembrete Diário de Streak */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-2xl bg-stone-100 flex items-center justify-center text-[#1A1A1A] flex-shrink-0">
+                  {reminderCfg.enabled ? (
+                    <Bell size={18} className="text-amber-500" />
+                  ) : (
+                    <BellOff size={18} className="text-stone-400" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-[#1A1A1A]">Lembrete Diário de Streak</p>
+                  <p className="text-[11px] text-stone-400">
+                    Notificação PWA caso você ainda não tenha lido no dia
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleToggleReminder}
+                className={`px-3.5 py-1.5 rounded-full text-[11px] font-bold flex-shrink-0 transition-colors ${
+                  reminderCfg.enabled ? 'bg-[#1A1A1A] text-white' : 'bg-stone-100 text-stone-500'
+                }`}
+              >
+                {reminderCfg.enabled ? 'Ativo' : 'Ativar'}
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pl-13">
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-semibold text-stone-400">Horário:</span>
+                <input
+                  type="time"
+                  value={reminderCfg.time}
+                  onChange={(e) => handleReminderTimeChange(e.target.value)}
+                  className="bg-stone-50 border border-stone-200 rounded-xl px-2.5 py-1 text-xs font-bold outline-none focus:border-[#1A1A1A]"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={handleTestNotification}
+                disabled={notifPerm === 'unsupported'}
+                className="text-[11px] font-bold text-stone-500 hover:text-[#1A1A1A] disabled:opacity-40"
+              >
+                Testar agora
+              </button>
+            </div>
+
+            {reminderFeedback && (
+              <p className="text-[11px] font-semibold text-amber-600">{reminderFeedback}</p>
+            )}
           </div>
         </section>
 

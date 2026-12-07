@@ -14,7 +14,7 @@ export interface UserStats {
   week_start: string | null;
 }
 
-export type BadgeCategory = 'leitura' | 'acervo' | 'constancia' | 'notas' | 'secretas';
+export type BadgeCategory = 'leitura' | 'acervo' | 'constancia' | 'notas' | 'noticias' | 'secretas';
 export type BadgeTier = 'bronze' | 'prata' | 'ouro' | 'secreta';
 
 export interface BadgeContext {
@@ -28,6 +28,9 @@ export interface BadgeContext {
   bookmarksCount: number;
   reviewsCount: number;
   offlineBooksCount: number;
+  newsReadCount: number;
+  newsSavedCount: number;
+  newsCategoriesReadCount: number;
   secretFlags: Record<string, boolean>;
   dailyActivePages: number;
 }
@@ -67,6 +70,7 @@ export const BADGE_CATEGORY_LABELS: Record<BadgeCategory, string> = {
   acervo: 'Acervo',
   constancia: 'Constância',
   notas: 'Notas & Social',
+  noticias: 'Notícias',
   secretas: 'Secretas',
 };
 
@@ -570,6 +574,74 @@ export const BADGE_CATALOG: Badge[] = [
     check: (_s, ctx) => Boolean(ctx.secretFlags.social_sharer),
   },
 
+  // ── NOTÍCIAS EDITORIAIS ──────────────────────────────────────────────────
+  {
+    id: 'news_first',
+    label: 'Primeira Edição',
+    description: 'Leu sua primeira matéria no Jornal IBRead',
+    icon: '📰',
+    xpReward: 60,
+    category: 'noticias',
+    tier: 'bronze',
+    progress: (_s, ctx) => ({ current: ctx.newsReadCount, target: 1, unit: 'matéria' }),
+    check: (_s, ctx) => ctx.newsReadCount >= 1,
+  },
+  {
+    id: 'news_10',
+    label: 'Leitor Informado',
+    description: 'Leu 10 matérias no modo editorial sem anúncios',
+    icon: '🗞️',
+    xpReward: 140,
+    category: 'noticias',
+    tier: 'bronze',
+    progress: (_s, ctx) => ({ current: ctx.newsReadCount, target: 10, unit: 'matérias' }),
+    check: (_s, ctx) => ctx.newsReadCount >= 10,
+  },
+  {
+    id: 'news_30',
+    label: 'Assinante Fiel',
+    description: 'Alcançou 30 reportagens lidas no IBRead',
+    icon: '📑',
+    xpReward: 320,
+    category: 'noticias',
+    tier: 'prata',
+    progress: (_s, ctx) => ({ current: ctx.newsReadCount, target: 30, unit: 'matérias' }),
+    check: (_s, ctx) => ctx.newsReadCount >= 30,
+  },
+  {
+    id: 'news_100',
+    label: 'Correspondente',
+    description: 'Marca de 100 matérias lidas no Jornal IBRead',
+    icon: '🌐',
+    xpReward: 750,
+    category: 'noticias',
+    tier: 'ouro',
+    progress: (_s, ctx) => ({ current: ctx.newsReadCount, target: 100, unit: 'matérias' }),
+    check: (_s, ctx) => ctx.newsReadCount >= 100,
+  },
+  {
+    id: 'news_saver_5',
+    label: 'Recorte de Jornal',
+    description: 'Salvou 5 matérias para ler com calma depois',
+    icon: '✂️',
+    xpReward: 100,
+    category: 'noticias',
+    tier: 'bronze',
+    progress: (_s, ctx) => ({ current: ctx.newsSavedCount, target: 5, unit: 'salvas' }),
+    check: (_s, ctx) => ctx.newsSavedCount >= 5,
+  },
+  {
+    id: 'news_all_categories',
+    label: 'Visão Panorâmica',
+    description: 'Leu matérias em todas as 5 editorias de Notícias',
+    icon: '🧭',
+    xpReward: 300,
+    category: 'noticias',
+    tier: 'prata',
+    progress: (_s, ctx) => ({ current: ctx.newsCategoriesReadCount, target: 5, unit: 'editorias' }),
+    check: (_s, ctx) => ctx.newsCategoriesReadCount >= 5,
+  },
+
   // ── SECRETAS & SAZONAIS ──────────────────────────────────────────────────
   {
     id: 'secret_night_owl',
@@ -944,6 +1016,8 @@ export async function awardReadingXp(
     return null;
   }
 
+  pushCloudReadingState(supabase, userId).catch(() => {});
+
   return { newLevel, leveledUp: newLevel > prevLevel };
 }
 
@@ -1138,6 +1212,7 @@ export function computeBadgeContext(
   });
 
   const { secretFlags, dailyActivePages } = getBadgeSecretState(userId);
+  const newsStats = getNewsReadingStats(userId);
 
   return {
     totalBooks: books.length,
@@ -1150,6 +1225,9 @@ export function computeBadgeContext(
     bookmarksCount: counts.bookmarksCount,
     reviewsCount,
     offlineBooksCount: counts.offlineBooksCount ?? 0,
+    newsReadCount: newsStats.readIds.length,
+    newsSavedCount: newsStats.savedCount,
+    newsCategoriesReadCount: newsStats.categories.length,
     secretFlags,
     dailyActivePages,
   };
@@ -1222,6 +1300,9 @@ export async function syncUnlockedBadges(
           bookmarksCount: 0,
           reviewsCount: 0,
           offlineBooksCount: 0,
+          newsReadCount: 0,
+          newsSavedCount: 0,
+          newsCategoriesReadCount: 0,
           secretFlags: {},
           dailyActivePages: 0,
         }
@@ -1385,7 +1466,248 @@ export async function awardReadingMinutes(
     return null;
   }
 
+  pushCloudReadingState(supabase, userId).catch(() => {});
+
   return nextTotalMinutes;
+}
+
+// ─── Progresso de Notícias + Sincronização em Nuvem (Celular ↔ PC) ────────────
+
+export interface NewsReadingStats {
+  readIds: string[];
+  categories: string[];
+  savedCount: number;
+}
+
+export function getNewsReadingStats(userId: string): NewsReadingStats {
+  if (typeof window === 'undefined' || !userId) {
+    return { readIds: [], categories: [], savedCount: 0 };
+  }
+  let readIds: string[] = [];
+  let categories: string[] = [];
+  let savedCount = 0;
+
+  try {
+    const rawRead = localStorage.getItem(`ibread_news_read_${userId}`);
+    if (rawRead) {
+      const parsed = JSON.parse(rawRead);
+      if (Array.isArray(parsed)) readIds = parsed;
+    }
+  } catch {
+    readIds = [];
+  }
+
+  try {
+    const rawCats = localStorage.getItem(`ibread_news_cats_${userId}`);
+    if (rawCats) {
+      const parsed = JSON.parse(rawCats);
+      if (Array.isArray(parsed)) categories = parsed;
+    }
+  } catch {
+    categories = [];
+  }
+
+  try {
+    const rawSaved = localStorage.getItem(`ibread_news_saved_${userId}`);
+    if (rawSaved) {
+      const parsed = JSON.parse(rawSaved);
+      if (Array.isArray(parsed)) savedCount = parsed.length;
+    }
+    const rawPeak = Number(localStorage.getItem(`ibread_news_saved_peak_${userId}`) || 0);
+    savedCount = Math.max(savedCount, Number.isFinite(rawPeak) ? rawPeak : 0);
+  } catch {
+    // silencioso
+  }
+
+  return { readIds, categories, savedCount };
+}
+
+export function recordNewsReadActivity(
+  userId: string,
+  articleId: string,
+  category: string
+): NewsReadingStats {
+  const current = getNewsReadingStats(userId);
+  if (typeof window === 'undefined' || !userId) return current;
+
+  const nextReadIds = current.readIds.includes(articleId)
+    ? current.readIds
+    : [articleId, ...current.readIds].slice(0, 180);
+  const nextCategories = current.categories.includes(category)
+    ? current.categories
+    : [...current.categories, category];
+
+  try {
+    localStorage.setItem(`ibread_news_read_${userId}`, JSON.stringify(nextReadIds));
+    localStorage.setItem(`ibread_news_cats_${userId}`, JSON.stringify(nextCategories));
+  } catch {
+    // silencioso
+  }
+
+  return { readIds: nextReadIds, categories: nextCategories, savedCount: current.savedCount };
+}
+
+export function recordNewsSavedPeak(userId: string, currentCount: number): void {
+  if (typeof window === 'undefined' || !userId) return;
+  try {
+    const prev = Number(localStorage.getItem(`ibread_news_saved_peak_${userId}`) || 0);
+    if (currentCount > prev) {
+      localStorage.setItem(`ibread_news_saved_peak_${userId}`, String(currentCount));
+    }
+  } catch {
+    // silencioso
+  }
+}
+
+export interface CloudReadingSyncPayload {
+  h?: Record<string, [number, number]>;
+  f?: Record<string, boolean>;
+  g?: Record<string, number>;
+  nr?: string[];
+  nc?: string[];
+  ns?: number;
+}
+
+/**
+ * Mescla o estado salvo na nuvem (Supabase Auth user_metadata.ibread_sync)
+ * com o cache local para garantir dados idênticos no celular e no computador.
+ */
+export function hydrateCloudReadingState(
+  userId: string,
+  userMetadata: Record<string, unknown> | null | undefined
+): void {
+  if (typeof window === 'undefined' || !userId || !userMetadata) return;
+  const cloud = userMetadata.ibread_sync as CloudReadingSyncPayload | undefined;
+  if (!cloud || typeof cloud !== 'object') return;
+
+  // 1. Mescla Mapa de Leitura (mantém o maior valor entre local e nuvem por dia)
+  if (cloud.h && typeof cloud.h === 'object') {
+    const localHist = getReadingHistory(userId);
+    const merged: ReadingHistoryMap = { ...localHist };
+    for (const [ymd, tuple] of Object.entries(cloud.h)) {
+      if (!Array.isArray(tuple) || tuple.length < 2) continue;
+      const cPages = Number(tuple[0]) || 0;
+      const cMins = Number(tuple[1]) || 0;
+      const loc = merged[ymd];
+      merged[ymd] = {
+        pages: Math.max(loc?.pages ?? 0, cPages),
+        minutes: Math.max(loc?.minutes ?? 0, cMins),
+        bookIds: loc?.bookIds,
+      };
+    }
+    try {
+      localStorage.setItem(`ibread_reading_history_${userId}`, JSON.stringify(merged));
+    } catch {
+      // silencioso
+    }
+  }
+
+  // 2. Mescla flags secretas / sociais / offline
+  if (cloud.f && typeof cloud.f === 'object') {
+    const { secretFlags } = getBadgeSecretState(userId);
+    const mergedFlags = { ...cloud.f, ...secretFlags };
+    try {
+      localStorage.setItem(`ibread_secret_flags_${userId}`, JSON.stringify(mergedFlags));
+    } catch {
+      // silencioso
+    }
+  }
+
+  // 3. Mescla metas anuais
+  if (cloud.g && typeof cloud.g === 'object') {
+    for (const [yr, val] of Object.entries(cloud.g)) {
+      const n = Number(val);
+      if (Number.isFinite(n) && n >= 1) {
+        try {
+          localStorage.setItem(`ibread_annual_goal_${userId}_${yr}`, String(Math.round(n)));
+        } catch {
+          // silencioso
+        }
+      }
+    }
+  }
+
+  // 4. Mescla progresso de notícias
+  const localNews = getNewsReadingStats(userId);
+  const mergedReadIds = Array.from(new Set([...(cloud.nr || []), ...localNews.readIds])).slice(
+    0,
+    180
+  );
+  const mergedCats = Array.from(new Set([...(cloud.nc || []), ...localNews.categories]));
+  const mergedSavedPeak = Math.max(Number(cloud.ns) || 0, localNews.savedCount);
+
+  try {
+    if (mergedReadIds.length > 0) {
+      localStorage.setItem(`ibread_news_read_${userId}`, JSON.stringify(mergedReadIds));
+    }
+    if (mergedCats.length > 0) {
+      localStorage.setItem(`ibread_news_cats_${userId}`, JSON.stringify(mergedCats));
+    }
+    if (mergedSavedPeak > 0) {
+      localStorage.setItem(`ibread_news_saved_peak_${userId}`, String(mergedSavedPeak));
+    }
+  } catch {
+    // silencioso
+  }
+}
+
+let lastCloudPushAt = 0;
+
+/**
+ * Envia o snapshot compacto do Mapa de Leitura, Metas Anuais, Secretas e Notícias
+ * para o Supabase Auth user_metadata (sincronizado entre celular e computador).
+ */
+export async function pushCloudReadingState(
+  supabase: SupabaseClient,
+  userId: string,
+  force = false
+): Promise<void> {
+  if (typeof window === 'undefined' || !userId) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+  const now = Date.now();
+  if (!force && now - lastCloudPushAt < 8000) return;
+  lastCloudPushAt = now;
+
+  try {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user || user.id !== userId) return;
+
+    // Primeiro mescla o que já está na nuvem para nunca sobrescrever progresso do outro aparelho
+    hydrateCloudReadingState(userId, user.user_metadata);
+
+    const history = getReadingHistory(userId);
+    const sortedDays = Object.keys(history).sort().slice(-110);
+    const compactHistory: Record<string, [number, number]> = {};
+    for (const ymd of sortedDays) {
+      const e = history[ymd];
+      if ((e?.pages ?? 0) > 0 || (e?.minutes ?? 0) > 0) {
+        compactHistory[ymd] = [e.pages || 0, e.minutes || 0];
+      }
+    }
+
+    const { secretFlags } = getBadgeSecretState(userId);
+    const newsStats = getNewsReadingStats(userId);
+    const year = new Date().getFullYear();
+    const annualGoal = getAnnualGoal(userId, year);
+
+    const payload: CloudReadingSyncPayload = {
+      h: compactHistory,
+      f: secretFlags,
+      g: { [String(year)]: annualGoal },
+      nr: newsStats.readIds.slice(0, 150),
+      nc: newsStats.categories,
+      ns: newsStats.savedCount,
+    };
+
+    await supabase.auth.updateUser({
+      data: { ibread_sync: payload },
+    });
+  } catch {
+    // silencioso em caso de rede instável
+  }
 }
 
 export function getAnnualGoal(userId: string, year: number = new Date().getFullYear()): number {

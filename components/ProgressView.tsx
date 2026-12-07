@@ -14,6 +14,7 @@ import {
   getLocalDateString,
   getReadingHistory,
   isStreakActiveForDate,
+  pushCloudReadingState,
   setAnnualGoal,
   updateWeeklyGoal,
   xpProgressInLevel,
@@ -76,6 +77,7 @@ export default function ProgressView({
 
   const goalInput = goalDraft ?? String(stats?.weekly_goal ?? 50);
   const annualGoalInput = annualGoalDraft ?? String(annualGoal);
+  const avatarUrl = (user.user_metadata?.avatar_url as string | undefined) || null;
 
   const level = stats?.level ?? 1;
   const xp = stats?.xp ?? 0;
@@ -95,6 +97,24 @@ export default function ProgressView({
   const readingHistory: ReadingHistoryMap = useMemo(() => {
     const base = getReadingHistory(user.id);
     const merged: ReadingHistoryMap = { ...base };
+
+    // Inclui também o snapshot sincronizado na nuvem (user_metadata.ibread_sync)
+    const cloudSync = user.user_metadata?.ibread_sync as
+      | { h?: Record<string, [number, number]> }
+      | undefined;
+    if (cloudSync?.h && typeof cloudSync.h === 'object') {
+      for (const [ymd, tuple] of Object.entries(cloudSync.h)) {
+        if (!Array.isArray(tuple) || tuple.length < 2) continue;
+        const cPages = Number(tuple[0]) || 0;
+        const cMins = Number(tuple[1]) || 0;
+        const loc = merged[ymd];
+        merged[ymd] = {
+          pages: Math.max(loc?.pages ?? 0, cPages),
+          minutes: Math.max(loc?.minutes ?? 0, cMins),
+          bookIds: loc?.bookIds,
+        };
+      }
+    }
 
     if (stats?.last_read_date) {
       const existing = merged[stats.last_read_date];
@@ -121,7 +141,7 @@ export default function ProgressView({
       }
     }
     return merged;
-  }, [user.id, stats, books]);
+  }, [user, stats, books]);
 
   const todayYmd = getLocalDateString();
   const todayMinutes = readingHistory[todayYmd]?.minutes ?? 0;
@@ -205,6 +225,9 @@ export default function ProgressView({
         bookmarksCount: 0,
         reviewsCount: 0,
         offlineBooksCount: 0,
+        newsReadCount: 0,
+        newsSavedCount: 0,
+        newsCategoriesReadCount: 0,
         secretFlags: {},
         dailyActivePages: 0,
       },
@@ -257,6 +280,7 @@ export default function ProgressView({
     setAnnualGoalState(saved);
     setAnnualGoalDraft(null);
     setAnnualSaved(true);
+    pushCloudReadingState(supabase, user.id, true).catch(() => {});
     setTimeout(() => setAnnualSaved(false), 1800);
   };
 
@@ -288,11 +312,15 @@ export default function ProgressView({
             <button
               type="button"
               onClick={onOpenProfile}
-              className="w-9 h-9 rounded-full bg-white border border-stone-200/80 text-[#1A1A1A] flex items-center justify-center shadow-sm hover:bg-stone-50 transition-colors"
+              className="w-9 h-9 rounded-full bg-white border border-stone-200/80 text-[#1A1A1A] flex items-center justify-center shadow-sm hover:bg-stone-50 transition-colors overflow-hidden"
               aria-label="Abrir perfil e preferências"
               title="Perfil e Preferências"
             >
-              <User size={16} />
+              {avatarUrl ? (
+                <img src={avatarUrl} alt="Perfil" className="w-full h-full object-cover" />
+              ) : (
+                <User size={16} />
+              )}
             </button>
           </div>
         </header>

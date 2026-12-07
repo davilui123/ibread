@@ -8,6 +8,7 @@ import {
   ensureUserStats,
   formatReadingDuration,
   getReadingHistory,
+  hydrateCloudReadingState,
   type ReadingHistoryMap,
   type UserStats,
   type WrappedSummary,
@@ -32,14 +33,15 @@ export default function SocialStudioPage() {
 
     async function load() {
       const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      if (!session) {
+        data: { user: freshUser },
+      } = await supabase.auth.getUser();
+      if (!freshUser) {
         router.replace('/');
         return;
       }
-      const uid = session.user.id;
+      const uid = freshUser.id;
       if (!active) return;
+      hydrateCloudReadingState(uid, freshUser.user_metadata);
       setUserId(uid);
 
       const [booksRes, loadedStats, badgeRes] = await Promise.all([

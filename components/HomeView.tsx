@@ -11,10 +11,10 @@ import {
   User,
   ChevronRight,
   Plus,
-  CheckCircle2,
   BookOpen,
   Share2,
   Check,
+  Target,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -45,11 +45,7 @@ export default function HomeView({
   const streakCount =
     stats && isStreakActiveForDate(stats.last_read_date) ? (stats.streak_count ?? 0) : 0;
   const goalAchieved = weeklyPages >= weeklyGoal;
-
-  // Anel de progresso estilo Apple Books (espaçoso para não encostar no número)
-  const ringRadius = 16;
-  const ringCircumference = 2 * Math.PI * ringRadius;
-  const ringDashOffset = ringCircumference * (1 - weeklyPercent / 100);
+  const avatarUrl = (user.user_metadata?.avatar_url as string | undefined) || null;
 
   // Livro principal: o mais recente com status 'lendo' (ou o mais recente aberto)
   const readingBooks = books.filter((b) => !b.status || b.status === 'lendo');
@@ -77,21 +73,16 @@ export default function HomeView({
             >
               Lendo Agora
             </h1>
-            <div className="flex items-center gap-1.5 mt-2">
-              {goalAchieved ? (
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600">
-                  <CheckCircle2 size={13} />
-                  Meta semanal concluída
-                </span>
-              ) : (
+            {!goalAchieved && (
+              <div className="flex items-center gap-1.5 mt-2">
                 <span className="text-[11px] font-medium text-stone-400">
                   Meta semanal: {weeklyPages} de {weeklyGoal} págs
                 </span>
-              )}
-            </div>
+              </div>
+            )}
           </div>
 
-          <div className="flex items-center gap-2.5 pt-1">
+          <div className="flex items-center gap-2 pt-1">
             {streakCount > 0 && (
               <button
                 onClick={onOpenProgress}
@@ -103,50 +94,41 @@ export default function HomeView({
               </button>
             )}
 
-            {/* Anel de Progresso */}
+            {/* Pílula da Meta Semanal (alinhada ao estilo do Streak) */}
             <button
               onClick={onOpenProgress}
-              className="relative w-10 h-10 rounded-full bg-white border border-stone-100 shadow-sm flex items-center justify-center"
+              className={`flex items-center gap-1 rounded-full px-2.5 py-1.5 shadow-sm border transition-colors ${
+                goalAchieved
+                  ? 'bg-emerald-50 border-emerald-200/80 text-emerald-700'
+                  : 'bg-white border-stone-100 text-[#1A1A1A]'
+              }`}
               aria-label="Ver progresso semanal"
               title={`Meta semanal: ${weeklyPercent}%`}
             >
-              <svg className="w-10 h-10 -rotate-90" viewBox="0 0 40 40">
-                <circle
-                  cx="20"
-                  cy="20"
-                  r={ringRadius}
-                  fill="none"
-                  stroke="#E7E5E4"
-                  strokeWidth="2.2"
-                />
-                <circle
-                  cx="20"
-                  cy="20"
-                  r={ringRadius}
-                  fill="none"
-                  stroke={weeklyPercent >= 100 ? '#10B981' : '#1A1A1A'}
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeDasharray={ringCircumference}
-                  strokeDashoffset={ringDashOffset}
-                />
-              </svg>
-              {weeklyPercent >= 100 ? (
-                <Check size={14} strokeWidth={2.75} className="absolute text-emerald-600" />
+              {goalAchieved ? (
+                <>
+                  <Check size={13} strokeWidth={2.75} />
+                  <span className="text-[11px] font-black tabular-nums">100%</span>
+                </>
               ) : (
-                <span className="absolute text-[9px] font-black text-[#1A1A1A] tabular-nums tracking-tighter">
-                  {weeklyPercent}%
-                </span>
+                <>
+                  <Target size={13} />
+                  <span className="text-[11px] font-black tabular-nums">{weeklyPercent}%</span>
+                </>
               )}
             </button>
 
             <button
               onClick={onOpenProfile}
-              className="w-10 h-10 rounded-full bg-[#1A1A1A] text-white flex items-center justify-center shadow-md shadow-black/10"
+              className="w-9 h-9 rounded-full bg-[#1A1A1A] text-white flex items-center justify-center shadow-md shadow-black/10 overflow-hidden border border-stone-200/60"
               aria-label="Abrir perfil"
               title="Perfil e Preferências"
             >
-              <User size={15} />
+              {avatarUrl ? (
+                <img src={avatarUrl} alt={displayName} className="w-full h-full object-cover" />
+              ) : (
+                <User size={15} />
+              )}
             </button>
           </div>
         </header>

@@ -1,6 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { supabase } from '@/lib/supabaseClient';
+import {
+  pushCloudReadingState,
+  recordNewsReadActivity,
+  recordNewsSavedPeak,
+} from '@/lib/gamification';
 import {
   NEWS_CATEGORIES,
   NEWS_CATEGORY_LABELS,
@@ -25,6 +31,7 @@ import {
 
 interface NewsViewProps {
   userId: string;
+  onNewsActivity?: () => void;
 }
 
 type NewsFilter = 'all' | NewsCategoryId | 'saved';
@@ -71,7 +78,7 @@ function readStorageList<T>(key: string): T[] {
   }
 }
 
-export default function NewsView({ userId }: NewsViewProps) {
+export default function NewsView({ userId, onNewsActivity }: NewsViewProps) {
   const savedKey = `ibread_news_saved_${userId}`;
   const readKey = `ibread_news_read_${userId}`;
 
@@ -128,26 +135,23 @@ export default function NewsView({ userId }: NewsViewProps) {
       } catch {
         // silencioso
       }
+      recordNewsSavedPeak(userId, next.length);
+      pushCloudReadingState(supabase, userId).catch(() => {});
+      onNewsActivity?.();
       return next;
     });
   };
 
-  const markAsRead = (articleId: string) => {
-    setReadIds((prev) => {
-      if (prev.includes(articleId)) return prev;
-      const next = [articleId, ...prev].slice(0, 120);
-      try {
-        localStorage.setItem(readKey, JSON.stringify(next));
-      } catch {
-        // silencioso
-      }
-      return next;
-    });
+  const markAsRead = (article: NewsArticle) => {
+    const updated = recordNewsReadActivity(userId, article.id, article.category);
+    setReadIds(updated.readIds);
+    pushCloudReadingState(supabase, userId).catch(() => {});
+    onNewsActivity?.();
   };
 
   const openArticle = async (article: NewsArticle) => {
     playBookOpen();
-    markAsRead(article.id);
+    markAsRead(article);
     setActiveArticle(article);
     setArticleImage(article.imageUrl);
     setArticleReadMins(article.readMinutes);
@@ -226,9 +230,6 @@ export default function NewsView({ userId }: NewsViewProps) {
             >
               Notícias
             </h1>
-            <p className="text-[11px] font-medium text-stone-400 mt-1.5">
-              BBC News Brasil · Agência Brasil · Sem anúncios
-            </p>
           </div>
 
           <button

@@ -10,6 +10,7 @@ import {
   ensureUserStats,
   fetchAndBuildBadgeContext,
   getBadgeProgress,
+  hydrateCloudReadingState,
   type Badge,
   type BadgeCategory,
   type BadgeContext,
@@ -57,14 +58,15 @@ export default function AchievementsPage() {
 
     async function load() {
       const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      if (!session) {
+        data: { user: freshUser },
+      } = await supabase.auth.getUser();
+      if (!freshUser) {
         router.replace('/');
         return;
       }
-      const uid = session.user.id;
+      const uid = freshUser.id;
       if (!active) return;
+      hydrateCloudReadingState(uid, freshUser.user_metadata);
       setUserId(uid);
 
       const [booksRes, loadedStats, badgeRes] = await Promise.all([
@@ -114,6 +116,9 @@ export default function AchievementsPage() {
         bookmarksCount: 0,
         reviewsCount: 0,
         offlineBooksCount: 0,
+        newsReadCount: 0,
+        newsSavedCount: 0,
+        newsCategoriesReadCount: 0,
         secretFlags: {},
         dailyActivePages: 0,
       },
@@ -268,6 +273,7 @@ export default function AchievementsPage() {
             { id: 'acervo', label: BADGE_CATEGORY_LABELS.acervo },
             { id: 'constancia', label: BADGE_CATEGORY_LABELS.constancia },
             { id: 'notas', label: BADGE_CATEGORY_LABELS.notas },
+            { id: 'noticias', label: BADGE_CATEGORY_LABELS.noticias },
             { id: 'secretas', label: BADGE_CATEGORY_LABELS.secretas },
           ] as const).map((tab) => (
             <button

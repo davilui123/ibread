@@ -6,6 +6,8 @@ import { supabase } from '@/lib/supabaseClient';
 import {
   computeBadgeContext,
   ensureUserStats,
+  hydrateCloudReadingState,
+  pushCloudReadingState,
   syncUnlockedBadges,
   type Badge,
   type UserStats,
@@ -138,6 +140,7 @@ export default function Home() {
   }, []);
 
   const loadUserDataRef = useRef<((uid: string) => Promise<void>) | null>(null);
+  const lastSyncRefreshRef = useRef<number>(0);
 
   const loadUserData = useCallback(async (uid: string) => {
     setDataLoading(true);
@@ -163,28 +166,37 @@ export default function Home() {
 
       await flushOfflineQueue(supabase, uid);
 
-      const [booksRes, loadedStats, badgeRes, hlRes, hlNotesRes, bmRes] = await Promise.all([
-        supabase
-          .from('books')
-          .select('*')
-          .eq('user_id', uid)
-          .order('updated_at', { ascending: false }),
-        ensureUserStats(supabase, uid),
-        supabase.from('user_badges').select('badge_id, unlocked_at').eq('user_id', uid),
-        supabase
-          .from('book_highlights')
-          .select('id', { count: 'exact', head: true })
-          .eq('user_id', uid),
-        supabase
-          .from('book_highlights')
-          .select('id', { count: 'exact', head: true })
-          .eq('user_id', uid)
-          .not('note', 'is', null),
-        supabase
-          .from('book_bookmarks')
-          .select('id', { count: 'exact', head: true })
-          .eq('user_id', uid),
-      ]);
+      const [freshUserRes, booksRes, loadedStats, badgeRes, hlRes, hlNotesRes, bmRes] =
+        await Promise.all([
+          supabase.auth.getUser(),
+          supabase
+            .from('books')
+            .select('*')
+            .eq('user_id', uid)
+            .order('updated_at', { ascending: false }),
+          ensureUserStats(supabase, uid),
+          supabase.from('user_badges').select('badge_id, unlocked_at').eq('user_id', uid),
+          supabase
+            .from('book_highlights')
+            .select('id', { count: 'exact', head: true })
+            .eq('user_id', uid),
+          supabase
+            .from('book_highlights')
+            .select('id', { count: 'exact', head: true })
+            .eq('user_id', uid)
+            .not('note', 'is', null),
+          supabase
+            .from('book_bookmarks')
+            .select('id', { count: 'exact', head: true })
+            .eq('user_id', uid),
+        ]);
+
+      if (freshUserRes.data.user) {
+        hydrateCloudReadingState(uid, freshUserRes.data.user.user_metadata);
+        setUser(freshUserRes.data.user);
+        // Sobe qualquer progresso local mais recente para manter celular e computador idênticos
+        pushCloudReadingState(supabase, uid).catch(() => {});
+      }
 
       const nextBooks = !booksRes.error ? ((booksRes.data as Book[]) || []) : [];
       const badgeRows = (badgeRes.data as { badge_id: string; unlocked_at?: string | null }[] | null) ?? [];
@@ -199,6 +211,8 @@ export default function Home() {
       });
       if (loadedStats) setStats(loadedStats);
       setStatsLoaded(true);
+      setBadgeSignalTick((v) => v + 1);
+      lastSyncRefreshRef.current = Date.now();
 
       await saveUserSnapshot(uid, {
         books: nextBooks,
@@ -230,6 +244,24 @@ export default function Home() {
       loadUserData(user.id);
     }
   }, [user?.id, loadUserData]);
+
+  // Re-sincroniza XP, Mapa de Leitura e perfil ao voltar para o app (celular ↔ PC)
+  useEffect(() => {
+    if (!user?.id || typeof window === 'undefined') return;
+    const uid = user.id;
+    const handleResume = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (!navigator.onLine) return;
+      if (Date.now() - lastSyncRefreshRef.current < 10_000) return;
+      loadUserDataRef.current?.(uid);
+    };
+    window.addEventListener('focus', handleResume);
+    document.addEventListener('visibilitychange', handleResume);
+    return () => {
+      window.removeEventListener('focus', handleResume);
+      document.removeEventListener('visibilitychange', handleResume);
+    };
+  }, [user?.id]);
 
   // Verifica lembrete diário de streak (PWA Notification)
   useEffect(() => {
@@ -363,7 +395,10 @@ export default function Home() {
           )}
 
           {activeTab === 'news' && (
-            <NewsView userId={user.id} />
+            <NewsView
+              userId={user.id}
+              onNewsActivity={() => setBadgeSignalTick((v) => v + 1)}
+            />
           )}
 
           {activeTab === 'notes' && (
@@ -430,6 +465,7 @@ export default function Home() {
         onClose={() => setIsProfileOpen(false)}
         user={user}
         stats={stats}
+        onUserUpdated={setUser}
       />
 
       {/* ── TOAST DE CONQUISTA ── */}

@@ -3,6 +3,61 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 export type BookStatus = 'lendo' | 'quero_ler' | 'finalizado';
 export type HighlightColor = 'amber' | 'blue' | 'green' | 'rose';
 
+export interface BookReviewData {
+  rating?: number | null;
+  favoriteCharacter?: string | null;
+  favoriteQuote?: string | null;
+  review?: string | null;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  activeDays?: number | null;
+  readingMinutes?: number | null;
+  bestDayPages?: number | null;
+}
+
+export function parseBookReview(raw: string | null | undefined): BookReviewData {
+  if (!raw || !raw.trim()) return {};
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as BookReviewData & { __ibread_review?: boolean };
+      if (parsed && typeof parsed === 'object') {
+        return {
+          rating: typeof parsed.rating === 'number' ? parsed.rating : null,
+          favoriteCharacter: parsed.favoriteCharacter ?? null,
+          favoriteQuote: parsed.favoriteQuote ?? null,
+          review: parsed.review ?? null,
+          startedAt: parsed.startedAt ?? null,
+          finishedAt: parsed.finishedAt ?? null,
+          activeDays: typeof parsed.activeDays === 'number' ? parsed.activeDays : null,
+          readingMinutes: typeof parsed.readingMinutes === 'number' ? parsed.readingMinutes : null,
+          bestDayPages: typeof parsed.bestDayPages === 'number' ? parsed.bestDayPages : null,
+        };
+      }
+    } catch {
+      // fallback para texto legado
+    }
+  }
+  return { review: trimmed };
+}
+
+export function serializeBookReview(data: BookReviewData): string {
+  return JSON.stringify({
+    __ibread_review: true,
+    ...data,
+  });
+}
+
+export function hasBookReviewContent(raw: string | null | undefined): boolean {
+  const parsed = parseBookReview(raw);
+  return Boolean(
+    (parsed.rating && parsed.rating > 0) ||
+      parsed.favoriteCharacter?.trim() ||
+      parsed.favoriteQuote?.trim() ||
+      parsed.review?.trim()
+  );
+}
+
 export interface Book {
   id: string;
   user_id?: string | null;

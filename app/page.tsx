@@ -39,8 +39,13 @@ export default function Home() {
   const [stats, setStats] = useState<UserStats | null>(null);
   const [unlockedBadgeIds, setUnlockedBadgeIds] = useState<string[]>([]);
   const [unlockedBadgeDates, setUnlockedBadgeDates] = useState<Record<string, string>>({});
-  const [noteCounts, setNoteCounts] = useState<{ highlightsCount: number; bookmarksCount: number }>({
+  const [noteCounts, setNoteCounts] = useState<{
+    highlightsCount: number;
+    highlightsWithNotesCount: number;
+    bookmarksCount: number;
+  }>({
     highlightsCount: 0,
+    highlightsWithNotesCount: 0,
     bookmarksCount: 0,
   });
   const [dataLoading, setDataLoading] = useState(false);
@@ -143,7 +148,7 @@ export default function Home() {
 
       await flushOfflineQueue(supabase, uid);
 
-      const [booksRes, loadedStats, badgeRes, hlRes, bmRes] = await Promise.all([
+      const [booksRes, loadedStats, badgeRes, hlRes, hlNotesRes, bmRes] = await Promise.all([
         supabase
           .from('books')
           .select('*')
@@ -155,6 +160,11 @@ export default function Home() {
           .from('book_highlights')
           .select('id', { count: 'exact', head: true })
           .eq('user_id', uid),
+        supabase
+          .from('book_highlights')
+          .select('id', { count: 'exact', head: true })
+          .eq('user_id', uid)
+          .not('note', 'is', null),
         supabase
           .from('book_bookmarks')
           .select('id', { count: 'exact', head: true })
@@ -174,6 +184,7 @@ export default function Home() {
       setUnlockedBadgeDates(nextDates);
       setNoteCounts({
         highlightsCount: hlRes.count ?? 0,
+        highlightsWithNotesCount: hlNotesRes.count ?? 0,
         bookmarksCount: bmRes.count ?? 0,
       });
       if (loadedStats) setStats(loadedStats);
@@ -209,9 +220,21 @@ export default function Home() {
     }
   }, [user?.id, loadUserData]);
 
+  const [badgeSignalTick, setBadgeSignalTick] = useState(0);
+
   const badgeContext = useMemo(
-    () => computeBadgeContext(books, noteCounts, user?.id || ''),
-    [books, noteCounts, user?.id]
+    () =>
+      computeBadgeContext(
+        books,
+        {
+          ...noteCounts,
+          offlineBooksCount: offlineIds.length,
+        },
+        user?.id || ''
+      ),
+    // badgeSignalTick forces re-evaluation when local secret signals change
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [books, noteCounts, offlineIds.length, user?.id, badgeSignalTick]
   );
 
   // Verifica conquistas após stats + badges iniciais carregarem (apenas quando online)
@@ -382,6 +405,8 @@ export default function Home() {
         initialMoment={shareState?.moment ?? 'pages_milestone'}
         unlockedBadgeIds={unlockedBadgeIds}
         initialBadge={shareState?.badge ?? null}
+        userId={user.id}
+        onShared={() => setBadgeSignalTick((v) => v + 1)}
       />
 
       {/* ── TOAST DE CONQUISTA ── */}

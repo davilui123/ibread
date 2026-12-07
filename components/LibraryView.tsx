@@ -3,6 +3,7 @@
 import { useMemo, useState } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import { downloadBookOffline, removeOfflineBook } from '@/lib/offline';
+import { markOfflineDownloadSignal } from '@/lib/gamification';
 import {
   deleteBookWithAssets,
   getBookProgressPercent,
@@ -12,7 +13,7 @@ import {
 } from '@/lib/types';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  Search, Plus, BookMarked, MoreHorizontal, Trash2, Check, Tag, X, FolderOpen, Share2, DownloadCloud, Loader2
+  Search, Plus, BookMarked, MoreHorizontal, Trash2, Check, Tag, X, FolderOpen, Share2, DownloadCloud, Loader2, Star
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -138,6 +139,7 @@ export default function LibraryView({
     setDownloadingOfflineId(book.id);
     try {
       await downloadBookOffline(supabase, book);
+      if (book.user_id) markOfflineDownloadSignal(book.user_id);
       onOfflineIdsChange?.(Array.from(new Set([...offlineBookIds, book.id])));
     } catch (err) {
       console.error('Erro ao baixar livro offline:', err);
@@ -494,6 +496,17 @@ export default function LibraryView({
                     )}
                   </button>
                 )}
+
+                <Link
+                  href={`/book/${menuBook.id}/review`}
+                  onClick={() => setMenuBook(null)}
+                  className="w-full py-3 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200/70 text-xs font-bold flex items-center justify-center gap-2 transition-colors"
+                >
+                  <Star size={14} className="text-amber-500" fill="currentColor" />
+                  {menuBook.status === 'finalizado'
+                    ? 'Ver Resumo, Ritmo & Avaliar'
+                    : 'Concluir, Ver Ritmo & Avaliar'}
+                </Link>
 
                 <button
                   type="button"

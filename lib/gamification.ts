@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { Book } from './types';
+import { hasBookReviewContent, type Book } from './types';
 
 export interface UserStats {
   user_id: string;
@@ -21,11 +21,23 @@ export interface BadgeContext {
   totalBooks: number;
   finishedBooks: number;
   physicalBooks: number;
+  distinctCollections: number;
   completedCollections: number;
   highlightsCount: number;
+  highlightsWithNotesCount: number;
   bookmarksCount: number;
+  reviewsCount: number;
+  offlineBooksCount: number;
   secretFlags: Record<string, boolean>;
   dailyActivePages: number;
+}
+
+export interface BookTelemetry {
+  firstReadDate: string | null;
+  lastReadDate: string | null;
+  activeDates: string[];
+  totalMinutes: number;
+  dailyPages: Record<string, number>;
 }
 
 export interface BadgeProgressData {
@@ -54,7 +66,7 @@ export const BADGE_CATEGORY_LABELS: Record<BadgeCategory, string> = {
   leitura: 'Leitura',
   acervo: 'Acervo',
   constancia: 'Constância',
-  notas: 'Notas',
+  notas: 'Notas & Social',
   secretas: 'Secretas',
 };
 
@@ -107,6 +119,28 @@ export const BADGE_CATALOG: Badge[] = [
     check: (s) => (s.total_pages ?? 0) >= 2500,
   },
   {
+    id: 'pages_5000',
+    label: 'Lenda de Papel',
+    description: '5.000 páginas lidas no total',
+    icon: '🪶',
+    xpReward: 1500,
+    category: 'leitura',
+    tier: 'ouro',
+    progress: (s) => ({ current: s.total_pages ?? 0, target: 5000, unit: 'págs' }),
+    check: (s) => (s.total_pages ?? 0) >= 5000,
+  },
+  {
+    id: 'pages_10000',
+    label: 'Biblioteca Viva',
+    description: '10.000 páginas lidas no IBRead',
+    icon: '🌌',
+    xpReward: 2500,
+    category: 'leitura',
+    tier: 'ouro',
+    progress: (s) => ({ current: s.total_pages ?? 0, target: 10000, unit: 'págs' }),
+    check: (s) => (s.total_pages ?? 0) >= 10000,
+  },
+  {
     id: 'finished_1',
     label: 'Ponto Final',
     description: 'Concluiu seu primeiro livro',
@@ -138,6 +172,50 @@ export const BADGE_CATALOG: Badge[] = [
     tier: 'ouro',
     progress: (_s, ctx) => ({ current: ctx.finishedBooks, target: 10, unit: 'livros' }),
     check: (_s, ctx) => ctx.finishedBooks >= 10,
+  },
+  {
+    id: 'finished_20',
+    label: 'Soberano das Páginas',
+    description: 'Concluiu 20 obras completas',
+    icon: '🦁',
+    xpReward: 1100,
+    category: 'leitura',
+    tier: 'ouro',
+    progress: (_s, ctx) => ({ current: ctx.finishedBooks, target: 20, unit: 'livros' }),
+    check: (_s, ctx) => ctx.finishedBooks >= 20,
+  },
+  {
+    id: 'finished_35',
+    label: 'Imortal Literário',
+    description: 'Marca épica de 35 livros concluídos',
+    icon: '🏆',
+    xpReward: 1800,
+    category: 'leitura',
+    tier: 'ouro',
+    progress: (_s, ctx) => ({ current: ctx.finishedBooks, target: 35, unit: 'livros' }),
+    check: (_s, ctx) => ctx.finishedBooks >= 35,
+  },
+  {
+    id: 'level_5',
+    label: 'Estudioso Dedicado',
+    description: 'Alcançou o Nível 5 no IBRead',
+    icon: '⭐',
+    xpReward: 200,
+    category: 'leitura',
+    tier: 'prata',
+    progress: (s) => ({ current: s.level ?? 1, target: 5, unit: 'nível' }),
+    check: (s) => (s.level ?? 1) >= 5,
+  },
+  {
+    id: 'level_10',
+    label: 'Patamar Lendário',
+    description: 'Alcançou o Nível 10 em leitura',
+    icon: '💫',
+    xpReward: 500,
+    category: 'leitura',
+    tier: 'ouro',
+    progress: (s) => ({ current: s.level ?? 1, target: 10, unit: 'nível' }),
+    check: (s) => (s.level ?? 1) >= 10,
   },
 
   // ── ACERVO & COLEÇÕES ────────────────────────────────────────────────────
@@ -175,6 +253,39 @@ export const BADGE_CATALOG: Badge[] = [
     check: (_s, ctx) => ctx.totalBooks >= 15,
   },
   {
+    id: 'collector_30',
+    label: 'Acervo Nobre',
+    description: 'Reuniu 30 livros na biblioteca',
+    icon: '🏺',
+    xpReward: 600,
+    category: 'acervo',
+    tier: 'ouro',
+    progress: (_s, ctx) => ({ current: ctx.totalBooks, target: 30, unit: 'obras' }),
+    check: (_s, ctx) => ctx.totalBooks >= 30,
+  },
+  {
+    id: 'collector_50',
+    label: 'Grande Biblioteca',
+    description: 'Catalogou 50 obras no IBRead',
+    icon: '🏰',
+    xpReward: 1000,
+    category: 'acervo',
+    tier: 'ouro',
+    progress: (_s, ctx) => ({ current: ctx.totalBooks, target: 50, unit: 'obras' }),
+    check: (_s, ctx) => ctx.totalBooks >= 50,
+  },
+  {
+    id: 'collections_3',
+    label: 'Organizador de Estante',
+    description: 'Organizou livros em 3 coleções diferentes',
+    icon: '🏷️',
+    xpReward: 120,
+    category: 'acervo',
+    tier: 'bronze',
+    progress: (_s, ctx) => ({ current: ctx.distinctCollections, target: 3, unit: 'coleções' }),
+    check: (_s, ctx) => ctx.distinctCollections >= 3,
+  },
+  {
     id: 'collection_complete',
     label: 'Série Completa',
     description: 'Finalizou todos os livros de uma coleção (2+ obras)',
@@ -186,6 +297,17 @@ export const BADGE_CATALOG: Badge[] = [
     check: (_s, ctx) => ctx.completedCollections >= 1,
   },
   {
+    id: 'collection_complete_3',
+    label: 'Mestre das Sagas',
+    description: 'Concluiu 3 coleções inteiras',
+    icon: '🗺️',
+    xpReward: 750,
+    category: 'acervo',
+    tier: 'ouro',
+    progress: (_s, ctx) => ({ current: ctx.completedCollections, target: 3, unit: 'coleções' }),
+    check: (_s, ctx) => ctx.completedCollections >= 3,
+  },
+  {
     id: 'physical_reader',
     label: 'Papel & Tinta',
     description: 'Registrou um livro físico na sua estante',
@@ -195,6 +317,32 @@ export const BADGE_CATALOG: Badge[] = [
     tier: 'bronze',
     progress: (_s, ctx) => ({ current: ctx.physicalBooks, target: 1, unit: 'livro físico' }),
     check: (_s, ctx) => ctx.physicalBooks >= 1,
+  },
+  {
+    id: 'physical_5',
+    label: 'Cheiro de Livro',
+    description: 'Catalogou 5 livros físicos na biblioteca',
+    icon: '📦',
+    xpReward: 220,
+    category: 'acervo',
+    tier: 'prata',
+    progress: (_s, ctx) => ({ current: ctx.physicalBooks, target: 5, unit: 'físicos' }),
+    check: (_s, ctx) => ctx.physicalBooks >= 5,
+  },
+  {
+    id: 'offline_first',
+    label: 'Leitor Preparado',
+    description: 'Baixou um livro para ler offline no dispositivo',
+    icon: '☁️',
+    xpReward: 90,
+    category: 'acervo',
+    tier: 'bronze',
+    progress: (_s, ctx) => ({
+      current: ctx.offlineBooksCount > 0 || ctx.secretFlags.offline_first ? 1 : 0,
+      target: 1,
+      unit: 'livro',
+    }),
+    check: (_s, ctx) => ctx.offlineBooksCount > 0 || Boolean(ctx.secretFlags.offline_first),
   },
 
   // ── CONSTÂNCIA & METAS ───────────────────────────────────────────────────
@@ -243,6 +391,39 @@ export const BADGE_CATALOG: Badge[] = [
     check: (s) => (s.streak_count ?? 0) >= 30,
   },
   {
+    id: 'streak_60',
+    label: 'Dois Meses de Hábito',
+    description: '60 dias consecutivos lendo no IBRead',
+    icon: '☀️',
+    xpReward: 1600,
+    category: 'constancia',
+    tier: 'ouro',
+    progress: (s) => ({ current: s.streak_count ?? 0, target: 60, unit: 'dias' }),
+    check: (s) => (s.streak_count ?? 0) >= 60,
+  },
+  {
+    id: 'streak_100',
+    label: 'Centurião',
+    description: '100 dias seguidos sem interromper a sequência',
+    icon: '💎',
+    xpReward: 2500,
+    category: 'constancia',
+    tier: 'ouro',
+    progress: (s) => ({ current: s.streak_count ?? 0, target: 100, unit: 'dias' }),
+    check: (s) => (s.streak_count ?? 0) >= 100,
+  },
+  {
+    id: 'streak_365',
+    label: 'Ciclo Solar',
+    description: '365 dias seguidos de leitura ativa',
+    icon: '🪐',
+    xpReward: 5000,
+    category: 'constancia',
+    tier: 'ouro',
+    progress: (s) => ({ current: s.streak_count ?? 0, target: 365, unit: 'dias' }),
+    check: (s) => (s.streak_count ?? 0) >= 365,
+  },
+  {
     id: 'goal_week',
     label: 'Meta Cumprida',
     description: 'Atingiu a meta semanal de páginas',
@@ -257,8 +438,23 @@ export const BADGE_CATALOG: Badge[] = [
     }),
     check: (s) => (s.weekly_goal ?? 0) > 0 && (s.weekly_pages ?? 0) >= s.weekly_goal,
   },
+  {
+    id: 'goal_double',
+    label: 'Supermeta Semanal',
+    description: 'Bateu o dobro (200%) da sua meta semanal',
+    icon: '🚀',
+    xpReward: 240,
+    category: 'constancia',
+    tier: 'prata',
+    progress: (s) => ({
+      current: s.weekly_pages ?? 0,
+      target: Math.max(2, (s.weekly_goal || 50) * 2),
+      unit: 'págs',
+    }),
+    check: (s) => (s.weekly_goal ?? 0) > 0 && (s.weekly_pages ?? 0) >= s.weekly_goal * 2,
+  },
 
-  // ── NOTAS & MARCADORES ───────────────────────────────────────────────────
+  // ── NOTAS, REVIEWS & SOCIAL ──────────────────────────────────────────────
   {
     id: 'highlight_1',
     label: 'Primeiro Grifo',
@@ -282,6 +478,39 @@ export const BADGE_CATALOG: Badge[] = [
     check: (_s, ctx) => ctx.highlightsCount >= 10,
   },
   {
+    id: 'highlight_25',
+    label: 'Analista Literário',
+    description: 'Registrou 25 trechos marcantes',
+    icon: '🖋️',
+    xpReward: 380,
+    category: 'notas',
+    tier: 'prata',
+    progress: (_s, ctx) => ({ current: ctx.highlightsCount, target: 25, unit: 'grifos' }),
+    check: (_s, ctx) => ctx.highlightsCount >= 25,
+  },
+  {
+    id: 'highlight_50',
+    label: 'Arquivista',
+    description: 'Colecionou 50 destaques nas leituras',
+    icon: '🗄️',
+    xpReward: 700,
+    category: 'notas',
+    tier: 'ouro',
+    progress: (_s, ctx) => ({ current: ctx.highlightsCount, target: 50, unit: 'grifos' }),
+    check: (_s, ctx) => ctx.highlightsCount >= 50,
+  },
+  {
+    id: 'note_writer',
+    label: 'Comentarista',
+    description: 'Escreveu sua primeira anotação em um destaque',
+    icon: '💬',
+    xpReward: 90,
+    category: 'notas',
+    tier: 'bronze',
+    progress: (_s, ctx) => ({ current: ctx.highlightsWithNotesCount, target: 1, unit: 'nota' }),
+    check: (_s, ctx) => ctx.highlightsWithNotesCount >= 1,
+  },
+  {
     id: 'bookmark_5',
     label: 'Fita de Cetim',
     description: 'Salvou 5 marcadores de página',
@@ -291,6 +520,54 @@ export const BADGE_CATALOG: Badge[] = [
     tier: 'bronze',
     progress: (_s, ctx) => ({ current: ctx.bookmarksCount, target: 5, unit: 'marcadores' }),
     check: (_s, ctx) => ctx.bookmarksCount >= 5,
+  },
+  {
+    id: 'bookmark_15',
+    label: 'Guardião de Páginas',
+    description: 'Salvou 15 marcadores nas suas obras',
+    icon: '📑',
+    xpReward: 220,
+    category: 'notas',
+    tier: 'prata',
+    progress: (_s, ctx) => ({ current: ctx.bookmarksCount, target: 15, unit: 'marcadores' }),
+    check: (_s, ctx) => ctx.bookmarksCount >= 15,
+  },
+  {
+    id: 'review_first',
+    label: 'Crítico IBRead',
+    description: 'Registrou sua primeira avaliação/review pós-leitura',
+    icon: '📝',
+    xpReward: 120,
+    category: 'notas',
+    tier: 'bronze',
+    progress: (_s, ctx) => ({ current: ctx.reviewsCount, target: 1, unit: 'review' }),
+    check: (_s, ctx) => ctx.reviewsCount >= 1,
+  },
+  {
+    id: 'review_5',
+    label: 'Curador de Resenhas',
+    description: 'Avaliou 5 livros com nota e impressões',
+    icon: '🎭',
+    xpReward: 350,
+    category: 'notas',
+    tier: 'prata',
+    progress: (_s, ctx) => ({ current: ctx.reviewsCount, target: 5, unit: 'reviews' }),
+    check: (_s, ctx) => ctx.reviewsCount >= 5,
+  },
+  {
+    id: 'social_sharer',
+    label: 'Vitrine Literária',
+    description: 'Criou e exportou um Post Social do IBRead',
+    icon: '📣',
+    xpReward: 100,
+    category: 'notas',
+    tier: 'bronze',
+    progress: (_s, ctx) => ({
+      current: ctx.secretFlags.social_sharer ? 1 : 0,
+      target: 1,
+      unit: 'post',
+    }),
+    check: (_s, ctx) => Boolean(ctx.secretFlags.social_sharer),
   },
 
   // ── SECRETAS & SAZONAIS ──────────────────────────────────────────────────
@@ -305,6 +582,18 @@ export const BADGE_CATALOG: Badge[] = [
     tier: 'secreta',
     secret: true,
     check: (_s, ctx) => Boolean(ctx.secretFlags.night_owl),
+  },
+  {
+    id: 'secret_midnight',
+    label: 'Virada à Meia-Noite',
+    description: 'Estava lendo exatamente entre 00h00 e 00h59',
+    hint: 'Entre o fim de um dia e o começo do outro...',
+    icon: '🕛',
+    xpReward: 220,
+    category: 'secretas',
+    tier: 'secreta',
+    secret: true,
+    check: (_s, ctx) => Boolean(ctx.secretFlags.midnight),
   },
   {
     id: 'secret_early_bird',
@@ -343,9 +632,21 @@ export const BADGE_CATALOG: Badge[] = [
     check: (_s, ctx) => ctx.dailyActivePages >= 30 || Boolean(ctx.secretFlags.marathon_30),
   },
   {
+    id: 'secret_marathon_60',
+    label: 'Fôlego Épico',
+    description: 'Leu 60 ou mais páginas ativas em um único dia',
+    hint: 'Uma maratona ainda maior em 24 horas...',
+    icon: '⚡',
+    xpReward: 450,
+    category: 'secretas',
+    tier: 'secreta',
+    secret: true,
+    check: (_s, ctx) => ctx.dailyActivePages >= 60 || Boolean(ctx.secretFlags.marathon_60),
+  },
+  {
     id: 'seasonal_december',
     label: 'Dezembro Literário',
-    description: 'Edição Sazonal · Leu na reta final de dezembro',
+    description: 'Edição Sazonal · Leu na temporada de dezembro',
     hint: 'Edição sazonal da temporada de fim de ano...',
     icon: '❄️',
     xpReward: 200,
@@ -354,6 +655,32 @@ export const BADGE_CATALOG: Badge[] = [
     secret: true,
     seasonal: true,
     check: (_s, ctx) => Boolean(ctx.secretFlags.seasonal_december),
+  },
+  {
+    id: 'seasonal_new_year',
+    label: 'Ano Novo, Livro Novo',
+    description: 'Edição Sazonal · Leu durante o mês de janeiro',
+    hint: 'Edição sazonal do começo de ano...',
+    icon: '🥂',
+    xpReward: 200,
+    category: 'secretas',
+    tier: 'secreta',
+    secret: true,
+    seasonal: true,
+    check: (_s, ctx) => Boolean(ctx.secretFlags.seasonal_new_year),
+  },
+  {
+    id: 'seasonal_book_day',
+    label: 'Dia Mundial do Livro',
+    description: 'Edição Sazonal · Leu em 23 de abril',
+    hint: 'Uma data especial em abril dedicada aos livros...',
+    icon: '🌹',
+    xpReward: 250,
+    category: 'secretas',
+    tier: 'secreta',
+    secret: true,
+    seasonal: true,
+    check: (_s, ctx) => Boolean(ctx.secretFlags.seasonal_book_day),
   },
 ];
 
@@ -631,6 +958,88 @@ export function getBadgeSecretState(userId: string): {
   return { secretFlags, dailyActivePages };
 }
 
+export function setBadgeSecretFlag(userId: string, flag: string) {
+  if (typeof window === 'undefined' || !userId) return;
+  try {
+    const raw = localStorage.getItem(`ibread_secret_flags_${userId}`);
+    const parsed: Record<string, boolean> = raw ? JSON.parse(raw) || {} : {};
+    if (parsed[flag]) return;
+    parsed[flag] = true;
+    localStorage.setItem(`ibread_secret_flags_${userId}`, JSON.stringify(parsed));
+  } catch {
+    // silencioso
+  }
+}
+
+export function markSocialShareSignal(userId: string) {
+  setBadgeSecretFlag(userId, 'social_sharer');
+}
+
+export function markOfflineDownloadSignal(userId: string) {
+  setBadgeSecretFlag(userId, 'offline_first');
+}
+
+export function getBookTelemetry(userId: string, bookId: string): BookTelemetry {
+  const empty: BookTelemetry = {
+    firstReadDate: null,
+    lastReadDate: null,
+    activeDates: [],
+    totalMinutes: 0,
+    dailyPages: {},
+  };
+  if (typeof window === 'undefined' || !userId || !bookId) return empty;
+
+  try {
+    const raw = localStorage.getItem(`ibread_book_telemetry_${userId}_${bookId}`);
+    if (!raw) return empty;
+    const parsed = JSON.parse(raw) as Partial<BookTelemetry>;
+    return {
+      firstReadDate: parsed.firstReadDate ?? null,
+      lastReadDate: parsed.lastReadDate ?? null,
+      activeDates: Array.isArray(parsed.activeDates) ? parsed.activeDates : [],
+      totalMinutes: typeof parsed.totalMinutes === 'number' ? parsed.totalMinutes : 0,
+      dailyPages: parsed.dailyPages && typeof parsed.dailyPages === 'object' ? parsed.dailyPages : {},
+    };
+  } catch {
+    return empty;
+  }
+}
+
+export function recordBookReadingTelemetry(
+  userId: string,
+  bookId: string,
+  pagesIncrement = 0,
+  minutesIncrement = 0,
+  now: Date = new Date()
+): BookTelemetry {
+  const current = getBookTelemetry(userId, bookId);
+  if (typeof window === 'undefined' || !userId || !bookId) return current;
+
+  const today = getLocalDateString(now);
+  const nextDates = current.activeDates.includes(today)
+    ? current.activeDates
+    : [...current.activeDates, today];
+  const nextDaily = { ...current.dailyPages };
+  if (pagesIncrement > 0) {
+    nextDaily[today] = (nextDaily[today] || 0) + pagesIncrement;
+  }
+
+  const next: BookTelemetry = {
+    firstReadDate: current.firstReadDate || today,
+    lastReadDate: today,
+    activeDates: nextDates,
+    totalMinutes: current.totalMinutes + Math.max(0, minutesIncrement),
+    dailyPages: nextDaily,
+  };
+
+  try {
+    localStorage.setItem(`ibread_book_telemetry_${userId}_${bookId}`, JSON.stringify(next));
+  } catch {
+    // silencioso
+  }
+  return next;
+}
+
 export function recordReadingSessionSignals(
   userId: string,
   pagesIncrement = 0,
@@ -646,14 +1055,19 @@ export function recordReadingSessionSignals(
   const minute = now.getMinutes();
   const dayOfWeek = now.getDay();
   const month = now.getMonth();
+  const dayOfMonth = now.getDate();
 
+  if (hour === 0) nextFlags.midnight = true;
   if (hour >= 23 || hour < 5) nextFlags.night_owl = true;
   if (hour >= 5 && (hour < 7 || (hour === 7 && minute <= 30))) nextFlags.early_bird = true;
   if (dayOfWeek === 0 || dayOfWeek === 6) nextFlags.weekend_reader = true;
   if (month === 11) nextFlags.seasonal_december = true;
+  if (month === 0) nextFlags.seasonal_new_year = true;
+  if (month === 3 && dayOfMonth === 23) nextFlags.seasonal_book_day = true;
 
   const nextDailyPages = dailyActivePages + Math.max(0, pagesIncrement);
   if (nextDailyPages >= 30) nextFlags.marathon_30 = true;
+  if (nextDailyPages >= 60) nextFlags.marathon_60 = true;
 
   try {
     localStorage.setItem(`ibread_secret_flags_${userId}`, JSON.stringify(nextFlags));
@@ -671,17 +1085,24 @@ export function recordReadingSessionSignals(
 }
 
 export function computeBadgeContext(
-  books: Pick<Book, 'id' | 'status' | 'category' | 'pdf_url'>[],
-  counts: { highlightsCount: number; bookmarksCount: number },
+  books: Pick<Book, 'id' | 'status' | 'category' | 'pdf_url' | 'personal_notes'>[],
+  counts: {
+    highlightsCount: number;
+    highlightsWithNotesCount?: number;
+    bookmarksCount: number;
+    offlineBooksCount?: number;
+  },
   userId: string
 ): BadgeContext {
   const collections = new Map<string, { total: number; finished: number }>();
   let finishedBooks = 0;
   let physicalBooks = 0;
+  let reviewsCount = 0;
 
   for (const book of books) {
     if (book.status === 'finalizado') finishedBooks++;
     if (!book.pdf_url) physicalBooks++;
+    if (hasBookReviewContent(book.personal_notes)) reviewsCount++;
     const catKey = book.category?.trim().toLowerCase();
     if (catKey) {
       const entry = collections.get(catKey) || { total: 0, finished: 0 };
@@ -704,9 +1125,13 @@ export function computeBadgeContext(
     totalBooks: books.length,
     finishedBooks,
     physicalBooks,
+    distinctCollections: collections.size,
     completedCollections,
     highlightsCount: counts.highlightsCount,
+    highlightsWithNotesCount: counts.highlightsWithNotesCount ?? 0,
     bookmarksCount: counts.bookmarksCount,
+    reviewsCount,
+    offlineBooksCount: counts.offlineBooksCount ?? 0,
     secretFlags,
     dailyActivePages,
   };
@@ -715,16 +1140,24 @@ export function computeBadgeContext(
 export async function fetchAndBuildBadgeContext(
   supabase: SupabaseClient,
   userId: string,
-  booksOverride?: Pick<Book, 'id' | 'status' | 'category' | 'pdf_url'>[]
+  booksOverride?: Pick<Book, 'id' | 'status' | 'category' | 'pdf_url' | 'personal_notes'>[]
 ): Promise<BadgeContext> {
-  const [booksRes, hlRes, bmRes] = await Promise.all([
+  const [booksRes, hlRes, hlNotesRes, bmRes] = await Promise.all([
     booksOverride
       ? Promise.resolve({ data: booksOverride, error: null })
-      : supabase.from('books').select('id, status, category, pdf_url').eq('user_id', userId),
+      : supabase
+          .from('books')
+          .select('id, status, category, pdf_url, personal_notes')
+          .eq('user_id', userId),
     supabase
       .from('book_highlights')
       .select('id', { count: 'exact', head: true })
       .eq('user_id', userId),
+    supabase
+      .from('book_highlights')
+      .select('id', { count: 'exact', head: true })
+      .eq('user_id', userId)
+      .not('note', 'is', null),
     supabase
       .from('book_bookmarks')
       .select('id', { count: 'exact', head: true })
@@ -732,12 +1165,15 @@ export async function fetchAndBuildBadgeContext(
   ]);
 
   const books =
-    (booksRes.data as Pick<Book, 'id' | 'status' | 'category' | 'pdf_url'>[] | null) ?? [];
+    (booksRes.data as
+      | Pick<Book, 'id' | 'status' | 'category' | 'pdf_url' | 'personal_notes'>[]
+      | null) ?? [];
 
   return computeBadgeContext(
     books,
     {
       highlightsCount: hlRes.count ?? 0,
+      highlightsWithNotesCount: hlNotesRes.count ?? 0,
       bookmarksCount: bmRes.count ?? 0,
     },
     userId
@@ -761,9 +1197,13 @@ export async function syncUnlockedBadges(
           totalBooks: ctxOrTotalBooks,
           finishedBooks: 0,
           physicalBooks: 0,
+          distinctCollections: 0,
           completedCollections: 0,
           highlightsCount: 0,
+          highlightsWithNotesCount: 0,
           bookmarksCount: 0,
+          reviewsCount: 0,
+          offlineBooksCount: 0,
           secretFlags: {},
           dailyActivePages: 0,
         }

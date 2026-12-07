@@ -2,14 +2,26 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { supabase } from '@/lib/supabaseClient';
-import { BADGE_CATALOG, type Badge } from '@/lib/gamification';
-import { getBookProgressPercent, type Book, type BookHighlight } from '@/lib/types';
+import {
+  BADGE_CATALOG,
+  getBookTelemetry,
+  markSocialShareSignal,
+  type Badge,
+} from '@/lib/gamification';
+import {
+  getBookProgressPercent,
+  parseBookReview,
+  type Book,
+  type BookHighlight,
+  type BookReviewData,
+} from '@/lib/types';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   X, Download, Share2, Star, Sparkles, Loader2
 } from 'lucide-react';
 
 export type SocialMomentId =
+  | 'finish_recap'
   | 'started'
   | 'pages_milestone'
   | 'progress_pct'
@@ -32,6 +44,7 @@ interface MomentOption {
 }
 
 const MOMENTS: MomentOption[] = [
+  { id: 'finish_recap', label: 'Resumo ★', tag: 'Pós-leitura' },
   { id: 'started', label: 'Comecei', tag: 'Nova jornada' },
   { id: 'pages_milestone', label: 'Já li X págs', tag: 'Marco de leitura' },
   { id: 'progress_pct', label: 'Estou em X%', tag: 'Em andamento' },
@@ -95,6 +108,9 @@ interface SocialShareModalProps {
   initialMoment?: SocialMomentId;
   unlockedBadgeIds?: string[];
   initialBadge?: Badge | null;
+  userId?: string | null;
+  reviewOverride?: BookReviewData | null;
+  onShared?: () => void;
 }
 
 function drawRoundedRect(
@@ -175,12 +191,17 @@ function SocialShareModalInner({
   initialMoment = 'pages_milestone',
   unlockedBadgeIds = [],
   initialBadge = null,
+  userId = null,
+  reviewOverride = null,
+  onShared,
 }: SocialShareModalProps) {
   const unlockedBadgesList = BADGE_CATALOG.filter((b) => unlockedBadgeIds.includes(b.id));
   const selectableBadges =
     unlockedBadgesList.length > 0
       ? unlockedBadgesList
       : BADGE_CATALOG.filter((b) => !b.secret);
+
+  const initialReview = reviewOverride ?? (book ? parseBookReview(book.personal_notes) : {});
 
   const [selectedBookId, setSelectedBookId] = useState<string>(book?.id || books[0]?.id || '');
   const [selectedBadgeId, setSelectedBadgeId] = useState<string>(
@@ -189,11 +210,16 @@ function SocialShareModalInner({
   const [moment, setMoment] = useState<SocialMomentId>(initialMoment);
   const [format, setFormat] = useState<CardFormat>('story');
   const [cardTheme, setCardTheme] = useState<CardTheme>('light');
-  const [rating, setRating] = useState<number>(5);
+  const [rating, setRating] = useState<number>(
+    initialReview.rating && initialReview.rating > 0 ? initialReview.rating : 5
+  );
   const [pagesReadInput, setPagesReadInput] = useState<string>(
     String((book?.current_page || 0) > 0 ? book?.current_page : 100)
   );
-  const [customNote, setCustomNote] = useState<string>('');
+  const [favoriteCharInput, setFavoriteCharInput] = useState<string>(
+    initialReview.favoriteCharacter || ''
+  );
+  const [customNote, setCustomNote] = useState<string>(initialReview.review || '');
   const [bookHighlights, setBookHighlights] = useState<BookHighlight[]>([]);
   const [loadedCover, setLoadedCover] = useState<{
     url: string;
@@ -507,9 +533,10 @@ function SocialShareModalInner({
         }
 
         // Badge superior
-        const badgeY = cardY + 72;
+        const badgeY = cardY + (moment === 'finish_recap' ? 58 : 72);
+        const topTagText = moment === 'finish_recap' ? 'RESUMO DE LEITURA' : badgeText;
         ctx.font = `800 22px ${sansFont}`;
-        const badgeW = ctx.measureText(badgeText).width + 56;
+        const badgeW = ctx.measureText(topTagText).width + 56;
         const badgeX = W / 2 - badgeW / 2;
         ctx.fillStyle = pal.track;
         drawRoundedRect(ctx, badgeX, badgeY, badgeW, 52, 26);
@@ -517,13 +544,21 @@ function SocialShareModalInner({
         ctx.fillStyle = pal.ink;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(badgeText, W / 2, badgeY + 27);
+        ctx.fillText(topTagText, W / 2, badgeY + 27);
 
         // Capa do Livro
-        const coverW = format === 'story' ? 390 : 300;
+        const coverW =
+          moment === 'finish_recap'
+            ? format === 'story'
+              ? 270
+              : 210
+            : format === 'story'
+            ? 390
+            : 300;
         const coverH = Math.round(coverW * 1.48);
         const coverX = W / 2 - coverW / 2;
-        const coverY = badgeY + (format === 'story' ? 96 : 74);
+        const coverY =
+          badgeY + (moment === 'finish_recap' ? (format === 'story' ? 76 : 64) : format === 'story' ? 96 : 74);
 
         ctx.save();
         ctx.shadowColor = 'rgba(0,0,0,0.22)';
@@ -550,19 +585,20 @@ function SocialShareModalInner({
         }
 
         // Título & Autor
-        let cursorY = coverY + coverH + (format === 'story' ? 68 : 48);
+        let cursorY =
+          coverY + coverH + (moment === 'finish_recap' ? (format === 'story' ? 48 : 36) : format === 'story' ? 68 : 48);
         ctx.fillStyle = pal.ink;
-        ctx.font = `700 40px ${sansFont}`;
+        ctx.font = `700 ${moment === 'finish_recap' ? 36 : 40}px ${sansFont}`;
         const titleLines = wrapText(ctx, activeBook.title, cardW - 110, 2);
         for (const line of titleLines) {
           ctx.fillText(line, W / 2, cursorY);
-          cursorY += 48;
+          cursorY += moment === 'finish_recap' ? 42 : 48;
         }
 
         ctx.fillStyle = pal.muted;
-        ctx.font = `600 25px ${sansFont}`;
+        ctx.font = `600 24px ${sansFont}`;
         ctx.fillText(activeBook.author || 'Autor desconhecido', W / 2, cursorY + 4);
-        cursorY += format === 'story' ? 84 : 60;
+        cursorY += moment === 'finish_recap' ? (format === 'story' ? 54 : 42) : format === 'story' ? 84 : 60;
 
         // Divisor sutil
         ctx.strokeStyle = pal.border;
@@ -571,10 +607,101 @@ function SocialShareModalInner({
         ctx.moveTo(W / 2 - 70, cursorY);
         ctx.lineTo(W / 2 + 70, cursorY);
         ctx.stroke();
-        cursorY += format === 'story' ? 76 : 54;
+        cursorY += moment === 'finish_recap' ? (format === 'story' ? 50 : 38) : format === 'story' ? 76 : 54;
 
         // Bloco de Destaque do Momento
-        if (moment === 'star_review') {
+        if (moment === 'finish_recap') {
+          const bookRev = reviewOverride ?? parseBookReview(activeBook.personal_notes);
+          const effectiveUid = userId || activeBook.user_id || '';
+          const tel = effectiveUid ? getBookTelemetry(effectiveUid, activeBook.id) : null;
+
+          const startYmd =
+            bookRev.startedAt ||
+            tel?.firstReadDate ||
+            (activeBook.created_at ? activeBook.created_at.slice(0, 10) : null);
+          const endYmd =
+            bookRev.finishedAt ||
+            tel?.lastReadDate ||
+            (activeBook.updated_at ? activeBook.updated_at.slice(0, 10) : null);
+
+          let daysSpent = 1;
+          if (startYmd && endYmd) {
+            const s = new Date(`${startYmd}T12:00:00`);
+            const e = new Date(`${endYmd}T12:00:00`);
+            if (!Number.isNaN(s.getTime()) && !Number.isNaN(e.getTime())) {
+              daysSpent = Math.max(1, Math.round((e.getTime() - s.getTime()) / 86400000) + 1);
+            }
+          }
+
+          const totalBookPages = activeBook.total_pages > 1 ? activeBook.total_pages : 0;
+          const pace = totalBookPages > 0 ? Math.max(1, Math.round(totalBookPages / daysSpent)) : 0;
+
+          // Estrelas
+          const starGap = 48;
+          const startX = W / 2 - (4 * starGap) / 2;
+          ctx.font = `40px ${sansFont}`;
+          for (let i = 1; i <= 5; i++) {
+            ctx.fillStyle = i <= rating ? '#F59E0B' : pal.track;
+            ctx.fillText('★', startX + (i - 1) * starGap, cursorY);
+          }
+          cursorY += format === 'story' ? 56 : 46;
+
+          // Pílulas de Tempo & Ritmo
+          const pillW = (cardW - 140) / 2;
+          const pillH = 88;
+          const leftPillX = W / 2 - pillW - 12;
+          const rightPillX = W / 2 + 12;
+
+          ctx.fillStyle = pal.track;
+          drawRoundedRect(ctx, leftPillX, cursorY, pillW, pillH, 22);
+          ctx.fill();
+          drawRoundedRect(ctx, rightPillX, cursorY, pillW, pillH, 22);
+          ctx.fill();
+
+          ctx.textAlign = 'center';
+          ctx.fillStyle = pal.muted;
+          ctx.font = `700 18px ${sansFont}`;
+          ctx.fillText('TEMPO DE LEITURA', leftPillX + pillW / 2, cursorY + 28);
+          ctx.fillText(pace > 0 ? 'RITMO DIÁRIO' : 'STATUS', rightPillX + pillW / 2, cursorY + 28);
+
+          ctx.fillStyle = pal.ink;
+          ctx.font = `800 30px ${sansFont}`;
+          ctx.fillText(
+            daysSpent === 1 ? '1 dia' : `${daysSpent} dias`,
+            leftPillX + pillW / 2,
+            cursorY + 60
+          );
+          ctx.fillText(
+            pace > 0 ? `${pace} págs/dia` : 'Finalizado',
+            rightPillX + pillW / 2,
+            cursorY + 60
+          );
+          cursorY += pillH + (format === 'story' ? 48 : 34);
+
+          const favChar = favoriteCharInput.trim() || bookRev.favoriteCharacter?.trim() || '';
+          if (favChar) {
+            ctx.fillStyle = pal.muted;
+            ctx.font = `700 22px ${sansFont}`;
+            const charLine = wrapText(ctx, `Personagem favorito: ${favChar}`, cardW - 120, 1)[0];
+            if (charLine) {
+              ctx.fillText(charLine, W / 2, cursorY);
+              cursorY += 44;
+            }
+          }
+
+          const reviewSnippet =
+            customNote.trim() ||
+            bookRev.review?.trim() ||
+            bookRev.favoriteQuote?.trim() ||
+            'Mais uma história inesquecível concluída.';
+          ctx.fillStyle = pal.ink;
+          ctx.font = `italic 30px ${serifFont}`;
+          const recLines = wrapText(ctx, `“${reviewSnippet}”`, cardW - 130, format === 'story' ? 3 : 2);
+          for (const l of recLines) {
+            ctx.fillText(l, W / 2, cursorY);
+            cursorY += 38;
+          }
+        } else if (moment === 'star_review') {
           const starGap = 54;
           const startX = W / 2 - (4 * starGap) / 2;
           ctx.font = `44px ${sansFont}`;
@@ -669,10 +796,13 @@ function SocialShareModalInner({
     cardTheme,
     rating,
     pagesReadInput,
+    favoriteCharInput,
     customNote,
     bookHighlights,
     coverImg,
     streakCount,
+    userId,
+    reviewOverride,
   ]);
 
   const getCanvasPngBlob = async (): Promise<Blob | null> => {
@@ -689,6 +819,12 @@ function SocialShareModalInner({
     });
   };
 
+  const notifySharedSignal = () => {
+    const uid = userId || activeBook?.user_id || '';
+    if (uid) markSocialShareSignal(uid);
+    onShared?.();
+  };
+
   const triggerBlobDownload = (blob: Blob, fileName: string) => {
     const objectUrl = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -701,6 +837,7 @@ function SocialShareModalInner({
     setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
     setDownloadSaved(true);
     setTimeout(() => setDownloadSaved(false), 2000);
+    notifySharedSignal();
   };
 
   const buildShareFileName = () => {
@@ -732,6 +869,7 @@ function SocialShareModalInner({
       document.body.removeChild(link);
       setDownloadSaved(true);
       setTimeout(() => setDownloadSaved(false), 2000);
+      notifySharedSignal();
     } catch {
       alert('Não foi possível exportar esta imagem.');
     }
@@ -757,6 +895,7 @@ function SocialShareModalInner({
             text: shareText,
             files: [file],
           });
+          notifySharedSignal();
           return;
         } catch (err) {
           if (err instanceof Error && err.name === 'AbortError') return;
@@ -883,7 +1022,7 @@ function SocialShareModalInner({
                   </div>
                 )}
 
-                {moment === 'star_review' && (
+                {(moment === 'star_review' || moment === 'finish_recap') && (
                   <div className="space-y-2 bg-stone-50 p-3 rounded-xl border border-stone-100">
                     <div className="flex items-center gap-1.5">
                       {[1, 2, 3, 4, 5].map((s) => (
@@ -903,6 +1042,15 @@ function SocialShareModalInner({
                       ))}
                       <span className="text-xs font-bold text-stone-500 ml-2">{rating}.0 / 5.0</span>
                     </div>
+                    {moment === 'finish_recap' && (
+                      <input
+                        type="text"
+                        value={favoriteCharInput}
+                        onChange={(e) => setFavoriteCharInput(e.target.value)}
+                        placeholder="Personagem favorito (opcional)..."
+                        className="w-full bg-white border border-stone-200 rounded-lg px-3 py-1.5 text-xs font-medium outline-none"
+                      />
+                    )}
                     <input
                       type="text"
                       value={customNote}

@@ -2,6 +2,7 @@
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
+import Link from 'next/link';
 import { supabase } from '@/lib/supabaseClient';
 import {
   XP_PER_PAGE,
@@ -9,6 +10,7 @@ import {
   ensureUserStats,
   fetchAndBuildBadgeContext,
   getLocalDateString,
+  recordBookReadingTelemetry,
   recordDailyStreak,
   recordReadingSessionSignals,
   syncUnlockedBadges,
@@ -31,7 +33,7 @@ import PdfViewer, {
   type ReaderTheme,
 } from '@/components/reader/PdfViewer';
 import {
-  ArrowLeft, Bookmark, List, Loader2, StickyNote, X, Check, Minus, Plus
+  ArrowLeft, Bookmark, List, Loader2, StickyNote, X, Check, Minus, Plus, Sparkles
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
@@ -202,6 +204,7 @@ function ReaderContent() {
   const flatTocRef = useRef<TocItem[]>([]);
   const startTimeRef = useRef<number>(Date.now());
   const lastTurnAtRef = useRef<number>(Date.now());
+  const lastTelemetryFlushRef = useRef<number>(Date.now());
   const hasStreakRef = useRef(false);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const wakeLockRef = useRef<any>(null);
@@ -486,7 +489,11 @@ function ReaderContent() {
     pendingXpRef.current = 0;
 
     const pagesTurned = Math.max(1, Math.floor(amount / XP_PER_PAGE));
+    const nowMs = Date.now();
+    const minsDelta = Math.min(10, Math.max(1, Math.round((nowMs - lastTelemetryFlushRef.current) / 60000)));
+    lastTelemetryFlushRef.current = nowMs;
     recordReadingSessionSignals(userId, pagesTurned);
+    recordBookReadingTelemetry(userId, id, pagesTurned, minsDelta);
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       await enqueueOfflineAction({ type: 'xp', userId, amount });
@@ -500,7 +507,7 @@ function ReaderContent() {
       showToast('⭐', `Nível ${result.newLevel}!`, 'Você subiu de nível');
     }
     await checkBadgesInReader(userId);
-  }, [userId, showToast, checkBadgesInReader]);
+  }, [userId, id, showToast, checkBadgesInReader]);
 
   const queueXp = useCallback(() => {
     pendingXpRef.current += XP_PER_PAGE;
@@ -1157,6 +1164,24 @@ function ReaderContent() {
 
   // ─── Render ───────────────────────────────────────────────────────────────
 
+  // Atualizar dependências de flushXp caso id mude
+  const handleFinishAndReview = async () => {
+    if (!book?.id) return;
+    const finalTotal = Math.max(1, totalPages || book.total_pages || currentPage || 1);
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      await supabase
+        .from('books')
+        .update({
+          status: 'finalizado',
+          current_page: finalTotal,
+          total_pages: finalTotal,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', book.id);
+    }
+    router.push(`/book/${book.id}/review`);
+  };
+
   const th = THEMES[theme];
   const displayPage = scrubPage ?? currentPage;
   const pct = totalPages > 0 ? Math.min(100, (displayPage / totalPages) * 100) : 0;
@@ -1359,12 +1384,23 @@ function ReaderContent() {
                   : 'Você pode gerenciar status, coleção e posts sociais pela Biblioteca.'}
               </p>
             )}
-            <button
-              onClick={() => router.back()}
-              className="px-4 py-2 rounded-full bg-[#1A1A1A] text-white text-xs font-bold"
-            >
-              Voltar
-            </button>
+            <div className="flex items-center justify-center gap-2.5 flex-wrap">
+              <button
+                onClick={() => router.back()}
+                className="px-4 py-2 rounded-full bg-stone-100 text-[#1A1A1A] text-xs font-bold"
+              >
+                Voltar
+              </button>
+              {book && !book.pdf_url && (
+                <Link
+                  href={`/book/${book.id}/review`}
+                  className="px-4 py-2 rounded-full bg-[#1A1A1A] text-white text-xs font-bold inline-flex items-center gap-1.5"
+                >
+                  <Sparkles size={13} />
+                  Resumo & Avaliar
+                </Link>
+              )}
+            </div>
           </div>
         ) : isEpub ? (
           <div
@@ -1578,7 +1614,18 @@ function ReaderContent() {
                 <span>
                   {displayPage} / {totalPages || '...'}
                 </span>
-                <span>{timeLeft}</span>
+                {pctText >= 95 && book && totalPages > 0 ? (
+                  <button
+                    type="button"
+                    onClick={handleFinishAndReview}
+                    className="px-3 py-1 rounded-full bg-[#1A1A1A] text-white text-[10px] font-bold tracking-normal normal-case inline-flex items-center gap-1 shadow-sm"
+                  >
+                    <Sparkles size={11} />
+                    {book.status === 'finalizado' ? 'Ver Resumo & Review' : 'Concluir & Avaliar'}
+                  </button>
+                ) : (
+                  <span>{timeLeft}</span>
+                )}
                 <span>{pctText}%</span>
               </div>
             </div>
